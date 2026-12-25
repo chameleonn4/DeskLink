@@ -1,16 +1,21 @@
+use crate::audio::spawn_audio_pipeline;
 use crate::capture::{spawn_capture_pipeline, EncodedFrame, StreamSettings};
+use crate::clipboard::{read_clipboard_text, text_hash, write_clipboard_text};
 use crate::config::IceServerConfig;
 use crate::display::{enumerate_displays, DisplayInfo};
+use crate::file_transfer::FileTransferManager;
 use crate::input::{handle_input_event, InputEvent};
 use anyhow::Result;
+use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Mutex};
 use tracing::{error, info, warn};
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
@@ -33,9 +38,15 @@ pub struct RtcSession {
     stream_settings: Arc<Mutex<StreamSettings>>,
     ffmpeg_path: String,
     video_track: Arc<TrackLocalStaticSample>,
+    audio_track: Arc<TrackLocalStaticSample>,
+    audio_enabled: Arc<AtomicBool>,
+    audio_started: AtomicBool,
     capture_stop_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     active_display: Arc<Mutex<DisplayInfo>>,
     control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    last_clipboard_hash: Arc<Mutex<String>>,
+    clipboard_started: AtomicBool,
+    file_manager: Arc<FileTransferManager>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +61,12 @@ enum ControlCommand {
         target_bitrate_kbps: Option<u32>,
         #[serde(rename = "qualityPreset")]
         quality_preset: Option<String>,
+    },
+    AudioConfig {
+        enabled: bool,
+    },
+    ClipboardSync {
+        text: String,
     },
     RequestKeyframe,
 }
@@ -90,6 +107,7 @@ impl RtcSession {
 
         let pc = Arc::new(api.new_peer_connection(config).await?);
 
+        // 1. 视频轨 (H.264 2K 120Hz NVENC)
         let video_track = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_H264.to_owned(),
@@ -103,14 +121,33 @@ impl RtcSession {
             "desklink-screen".to_owned(),
         ));
 
-        let rtp_sender = pc
+        let video_sender = pc
             .add_track(Arc::clone(&video_track) as Arc<dyn TrackLocal + Send + Sync>)
             .await?;
-
-        // 持续读取 RTCP 包以维持拥塞控制和 NACK/PLI 处理
         tokio::spawn(async move {
             let mut rtcp_buf = vec![0u8; 1500];
-            while let Ok((_, _)) = rtp_sender.read(&mut rtcp_buf).await {}
+            while let Ok((_, _)) = video_sender.read(&mut rtcp_buf).await {}
+        });
+
+        // 2. 音频轨 (WASAPI Loopback -> Opus 48kHz 立体声)
+        let audio_track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_OPUS.to_owned(),
+                clock_rate: 48000,
+                channels: 2,
+                sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(),
+                ..Default::default()
+            },
+            "desklink-audio".to_owned(),
+            "desklink-screen".to_owned(),
+        ));
+
+        let audio_sender = pc
+            .add_track(Arc::clone(&audio_track) as Arc<dyn TrackLocal + Send + Sync>)
+            .await?;
+        tokio::spawn(async move {
+            let mut rtcp_buf = vec![0u8; 1500];
+            while let Ok((_, _)) = audio_sender.read(&mut rtcp_buf).await {}
         });
 
         let (stop_tx, _stop_rx) = watch::channel(false);
@@ -120,6 +157,10 @@ impl RtcSession {
             .cloned()
             .unwrap_or_else(|| displays[0].clone());
 
+        let initial_clip_hash = read_clipboard_text()
+            .map(|t| text_hash(&t))
+            .unwrap_or_default();
+
         let session = Arc::new(Self {
             session_id: session_id.clone(),
             peer_connection: Arc::clone(&pc),
@@ -127,12 +168,17 @@ impl RtcSession {
             stream_settings: Arc::new(Mutex::new(initial_settings)),
             ffmpeg_path,
             video_track,
+            audio_track,
+            audio_enabled: Arc::new(AtomicBool::new(true)),
+            audio_started: AtomicBool::new(false),
             capture_stop_tx: Arc::new(Mutex::new(None)),
             active_display: Arc::new(Mutex::new(selected_display)),
             control_dc: Arc::new(Mutex::new(None)),
+            last_clipboard_hash: Arc::new(Mutex::new(initial_clip_hash)),
+            clipboard_started: AtomicBool::new(false),
+            file_manager: Arc::new(FileTransferManager::new()),
         });
 
-        // 监听本地 ICE 候选并转发给对端
         let sid_for_ice = session_id.clone();
         let sig_for_ice = signal_out_tx.clone();
         pc.on_ice_candidate(Box::new(move |cand| {
@@ -155,7 +201,6 @@ impl RtcSession {
             })
         }));
 
-        // 监听 PeerConnection 状态变化
         let sess_for_state = Arc::clone(&session);
         pc.on_peer_connection_state_change(Box::new(move |state| {
             let sess = Arc::clone(&sess_for_state);
@@ -164,6 +209,8 @@ impl RtcSession {
                 match state {
                     RTCPeerConnectionState::Connected => {
                         sess.start_or_restart_capture().await;
+                        sess.ensure_audio_started();
+                        sess.ensure_clipboard_watcher_started();
                     }
                     RTCPeerConnectionState::Disconnected
                     | RTCPeerConnectionState::Failed
@@ -175,7 +222,6 @@ impl RtcSession {
             })
         }));
 
-        // 监听客户端打开的 DataChannels (input-fast / control / file-transfer)
         let sess_for_dc = Arc::clone(&session);
         pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
             let sess = Arc::clone(&sess_for_dc);
@@ -189,12 +235,18 @@ impl RtcSession {
 
                 let sess_msg = Arc::clone(&sess);
                 let label_msg = label.clone();
+                let dc_for_msg = Arc::clone(&dc);
                 dc.on_message(Box::new(move |msg: DataChannelMessage| {
                     let sess_inner = Arc::clone(&sess_msg);
                     let lbl = label_msg.clone();
+                    let dc_inner = Arc::clone(&dc_for_msg);
                     Box::pin(async move {
                         if let Ok(text) = std::str::from_utf8(&msg.data) {
-                            sess_inner.handle_dc_message(&lbl, text).await;
+                            if lbl == "file-transfer" {
+                                sess_inner.file_manager.handle_message(dc_inner, text).await;
+                            } else {
+                                sess_inner.handle_dc_message(&lbl, text).await;
+                            }
                         }
                     })
                 }));
@@ -245,15 +297,12 @@ impl RtcSession {
     }
 
     async fn handle_dc_message(&self, label: &str, text: &str) {
-        // 先尝试按键鼠输入事件解析
         if let Ok(input_ev) = serde_json::from_str::<InputEvent>(text) {
             let display = self.active_display.lock().await.clone();
-            // SendInput 属于微秒级同步 Win32 调用，直接执行保证极低输入延迟
             handle_input_event(input_ev, &display);
             return;
         }
 
-        // 再尝试按控制指令解析
         if label == "control" {
             if let Ok(cmd) = serde_json::from_str::<ControlCommand>(text) {
                 match cmd {
@@ -284,6 +333,21 @@ impl RtcSession {
                         }
                         self.start_or_restart_capture().await;
                     }
+                    ControlCommand::AudioConfig { enabled } => {
+                        info!("[RTC {}] 远程音频开关 -> {enabled}", self.session_id);
+                        self.audio_enabled.store(enabled, Ordering::Relaxed);
+                    }
+                    ControlCommand::ClipboardSync { text } => {
+                        let hash = text_hash(&text);
+                        *self.last_clipboard_hash.lock().await = hash;
+                        if write_clipboard_text(&text) {
+                            info!(
+                                "[RTC {}] 已写入远端剪贴板 ({} 字符)",
+                                self.session_id,
+                                text.chars().count()
+                            );
+                        }
+                    }
                     ControlCommand::RequestKeyframe => {
                         self.start_or_restart_capture().await;
                     }
@@ -292,8 +356,97 @@ impl RtcSession {
         }
     }
 
+    fn ensure_audio_started(&self) {
+        if self.audio_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (pkt_tx, mut pkt_rx) = mpsc::channel::<Bytes>(16);
+        let stop_rx = self.stop_tx.subscribe();
+        let _audio_handle = spawn_audio_pipeline(
+            self.ffmpeg_path.clone(),
+            Arc::clone(&self.audio_enabled),
+            pkt_tx,
+            stop_rx,
+        );
+
+        let audio_track = Arc::clone(&self.audio_track);
+        let mut session_stop_rx = self.stop_tx.subscribe();
+        tokio::spawn(async move {
+            let opus_duration = Duration::from_millis(20);
+            loop {
+                tokio::select! {
+                    _ = session_stop_rx.changed() => {
+                        if *session_stop_rx.borrow() { break; }
+                    }
+                    maybe_pkt = pkt_rx.recv() => {
+                        let Some(data) = maybe_pkt else { break; };
+                        let sample = Sample {
+                            data,
+                            duration: opus_duration,
+                            ..Default::default()
+                        };
+                        if let Err(e) = audio_track.write_sample(&sample).await {
+                            warn!("写入 WebRTC 音频包失败: {e}");
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn ensure_clipboard_watcher_started(&self) {
+        if self.clipboard_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let control_dc = Arc::clone(&self.control_dc);
+        let last_hash = Arc::clone(&self.last_clipboard_hash);
+        let mut stop_rx = self.stop_tx.subscribe();
+        let sid = self.session_id.clone();
+
+        tokio::spawn(async move {
+            let mut seq: u64 = 0;
+            let mut interval = tokio::time::interval(Duration::from_millis(550));
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() { break; }
+                    }
+                    _ = interval.tick() => {
+                        let maybe_text = tokio::task::spawn_blocking(read_clipboard_text)
+                            .await
+                            .ok()
+                            .flatten();
+                        let Some(text) = maybe_text else { continue; };
+                        if text.is_empty() || text.len() > 256 * 1024 {
+                            continue;
+                        }
+                        let hash = text_hash(&text);
+                        let mut guard = last_hash.lock().await;
+                        if *guard == hash {
+                            continue;
+                        }
+                        *guard = hash;
+                        drop(guard);
+
+                        if let Some(dc) = control_dc.lock().await.as_ref() {
+                            seq += 1;
+                            let payload = json!({
+                                "t": "clipboard_sync",
+                                "text": text,
+                                "seq": seq,
+                            });
+                            if dc.send_text(payload.to_string()).await.is_ok() {
+                                info!("[RTC {sid}] 已同步主机剪贴板到客户端 (seq={seq})");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     async fn start_or_restart_capture(&self) {
-        // 先停止旧采集管线
         if let Some(prev_stop) = self.capture_stop_tx.lock().await.take() {
             let _ = prev_stop.send(true);
         }
@@ -313,6 +466,7 @@ impl RtcSession {
         let video_track = Arc::clone(&self.video_track);
         let control_dc = Arc::clone(&self.control_dc);
         let active_display = Arc::clone(&self.active_display);
+        let audio_enabled = Arc::clone(&self.audio_enabled);
         let mut session_stop_rx = self.stop_tx.subscribe();
         let frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
 
@@ -364,6 +518,7 @@ impl RtcSession {
                                     "width": d.width,
                                     "height": d.height,
                                     "displayId": d.id,
+                                    "audioActive": audio_enabled.load(Ordering::Relaxed),
                                 });
                                 if let Err(e) = dc.send_text(stats_msg.to_string()).await {
                                     error!("发送 host_stats 失败: {e}");

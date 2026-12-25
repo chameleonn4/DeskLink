@@ -112,19 +112,88 @@ impl HostConfig {
     }
 }
 
-pub fn collect_local_ipv4s() -> Vec<String> {
-    let mut ips = Vec::new();
+#[derive(Debug, Clone)]
+pub struct LocalInterfaceIp {
+    pub name: String,
+    pub ip: String,
+    pub kind: &'static str,
+    pub priority: u8,
+}
+
+/// 智能筛选局域网与异地组网网卡（自动过滤代理 TUN 198.18.x.x 及 WSL / Hyper-V 虚拟网段）
+pub fn collect_local_interfaces() -> Vec<LocalInterfaceIp> {
+    let mut preferred = Vec::new();
+    let mut fallback = Vec::new();
+
     if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
-            if let std::net::IpAddr::V4(v4) = ip {
-                if !v4.is_loopback() && !v4.is_link_local() {
-                    let s = v4.to_string();
-                    if !ips.contains(&s) {
-                        ips.push(s);
-                    }
-                }
+        for (name, ip) in ifaces {
+            let std::net::IpAddr::V4(v4) = ip else {
+                continue;
+            };
+            if v4.is_loopback() || v4.is_link_local() {
+                continue;
+            }
+            let octets = v4.octets();
+            let lower = name.to_lowercase();
+            let ip_str = v4.to_string();
+
+            // 过滤代理 Fake-IP (198.18.0.0/15) 与 TUN 网卡
+            let is_proxy_tun = (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+                || lower.contains("tun")
+                || lower.contains("clash")
+                || lower.contains("mihomo")
+                || lower.contains("meta");
+
+            // 过滤 WSL / Hyper-V / Docker / VMware 本地虚拟交换机
+            let is_vm_vswitch = lower.contains("vethernet")
+                || lower.contains("wsl")
+                || lower.contains("hyper-v")
+                || lower.contains("vmware")
+                || lower.contains("virtualbox")
+                || lower.contains("docker");
+
+            let is_mesh_vpn = (octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127)
+                || lower.contains("tailscale")
+                || lower.contains("zerotier")
+                || lower.contains("easytier");
+
+            if is_proxy_tun || is_vm_vswitch {
+                fallback.push(LocalInterfaceIp {
+                    name,
+                    ip: ip_str,
+                    kind: "虚拟/代理",
+                    priority: 9,
+                });
+                continue;
+            }
+
+            let (kind, priority) = if is_mesh_vpn {
+                ("异地组网", 1)
+            } else {
+                ("局域网推荐", 0)
+            };
+
+            if !preferred.iter().any(|x: &LocalInterfaceIp| x.ip == ip_str) {
+                preferred.push(LocalInterfaceIp {
+                    name,
+                    ip: ip_str,
+                    kind,
+                    priority,
+                });
             }
         }
     }
-    ips
+
+    preferred.sort_by_key(|x| (x.priority, x.name.clone()));
+    if preferred.is_empty() {
+        return fallback;
+    }
+    preferred
+}
+
+pub fn collect_local_ipv4s() -> Vec<String> {
+    collect_local_interfaces()
+        .into_iter()
+        .map(|x| x.ip)
+        .collect()
 }

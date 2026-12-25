@@ -212,12 +212,69 @@ Host 主动创建 `offer`（或 Client 发起 `offer`，本协议规定 **Client
 ```json
 {
   "t": "host_stats",
-  "fps": 60.0,
+  "fps": 120.0,
   "encodeMs": 2.4,
-  "bitrateKbps": 7850,
-  "encoder": "h264_nvenc",
+  "bitrateKbps": 23850,
+  "encoder": "h264_nvenc_zerocopy",
   "width": 2560,
   "height": 1440,
-  "displayId": 0
+  "displayId": 0,
+  "audioActive": true
 }
 ```
+
+#### 远程音频开关控制（Client -> Host，`control` 通道）
+```json
+{ "t": "audio_config", "enabled": true }
+```
+
+#### 双向剪贴板文字互通（双向，`control` 通道）
+```json
+{ "t": "clipboard_sync", "text": "复制的文本内容", "seq": 42 }
+```
+
+---
+
+### 3.2 `file-transfer` 独立文件传输通道协议（阶段二）
+
+所有文件操作均在独立的 `file-transfer` 可靠有序 DataChannel 上进行，默认 32KB 分片并带发送节奏控制，避免挤占 2K 120Hz 视频流带宽。
+
+#### 浏览主机目录 / 磁盘根列表（Client -> Host -> Client）
+当 `path` 为空字符串 `""` 时，返回 Windows 所有可用磁盘分区（`C:\`、`D:\` 等）：
+```json
+{ "t": "fs_list_req", "reqId": "1", "path": "D:\\" }
+```
+```json
+{
+  "t": "fs_list_res",
+  "reqId": "1",
+  "path": "D:\\",
+  "parentPath": "",
+  "entries": [
+    { "name": "远程控制电脑项目", "path": "D:\\远程控制电脑项目", "isDir": true, "size": 0, "modifiedMs": 1735118000000 }
+  ]
+}
+```
+
+#### 从台式机下载文件（Client -> Host -> Client）
+```json
+{ "t": "fs_download_req", "transferId": "dl-1", "path": "D:\\test.pdf" }
+```
+Host 响应元信息后分片推送：
+```json
+{ "t": "fs_download_meta", "transferId": "dl-1", "name": "test.pdf", "size": 1048576 }
+{ "t": "fs_chunk", "transferId": "dl-1", "offset": 0, "data": "<base64-32kb>" }
+{ "t": "fs_transfer_done", "transferId": "dl-1", "ok": true }
+```
+
+#### 上传文件到台式机（Client -> Host -> Client）
+```json
+{ "t": "fs_upload_start", "transferId": "ul-1", "destDir": "D:\\Downloads", "name": "photo.jpg", "size": 524288 }
+{ "t": "fs_chunk", "transferId": "ul-1", "offset": 0, "data": "<base64-32kb>" }
+{ "t": "fs_upload_end", "transferId": "ul-1" }
+```
+Host 校验落盘后回复：
+```json
+{ "t": "fs_transfer_done", "transferId": "ul-1", "ok": true, "savedPath": "D:\\Downloads\\photo.jpg" }
+```
+

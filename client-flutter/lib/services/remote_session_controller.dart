@@ -4,7 +4,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/host_profile.dart';
@@ -19,6 +21,23 @@ enum SessionPhase {
   error,
 }
 
+class _IncomingDownload {
+  _IncomingDownload({
+    required this.transferId,
+    required this.fileName,
+    required this.totalBytes,
+    required this.sink,
+    required this.savedPath,
+  });
+
+  final String transferId;
+  final String fileName;
+  final int totalBytes;
+  final IOSink sink;
+  final String savedPath;
+  int receivedBytes = 0;
+}
+
 class RemoteSessionController extends ChangeNotifier {
   RemoteSessionController({required this.profile});
 
@@ -30,12 +49,21 @@ class RemoteSessionController extends ChangeNotifier {
   RTCPeerConnection? _pc;
   RTCDataChannel? _inputFastDc;
   RTCDataChannel? _controlDc;
+  RTCDataChannel? _fileDc;
+  MediaStreamTrack? _remoteAudioTrack;
+
+  Timer? _clipboardTimer;
+  String _lastClipboardHash = '';
 
   SessionPhase _phase = SessionPhase.idle;
   SessionPhase get phase => _phase;
 
   String _statusMessage = '准备连接...';
   String get statusMessage => _statusMessage;
+
+  String? _toastMessage;
+  String? get toastMessage => _toastMessage;
+  Timer? _toastTimer;
 
   String? _sessionId;
   String _remoteDeviceName = '';
@@ -51,8 +79,30 @@ class RemoteSessionController extends ChangeNotifier {
   QualityPreset _qualityPreset = QualityPreset.ultra2k120;
   QualityPreset get qualityPreset => _qualityPreset;
 
+  bool _audioEnabled = true;
+  bool get audioEnabled => _audioEnabled;
+
+  bool _clipboardAutoSync = true;
+  bool get clipboardAutoSync => _clipboardAutoSync;
+
   HostTelemetry _telemetry = const HostTelemetry();
   HostTelemetry get telemetry => _telemetry;
+
+  // 文件传输浏览状态
+  String _currentRemotePath = '';
+  String get currentRemotePath => _currentRemotePath;
+  String _parentRemotePath = '';
+  String get parentRemotePath => _parentRemotePath;
+  List<RemoteFsEntry> _remoteEntries = const [];
+  List<RemoteFsEntry> get remoteEntries => _remoteEntries;
+  bool _fsLoading = false;
+  bool get fsLoading => _fsLoading;
+  String? _fsError;
+  String? get fsError => _fsError;
+
+  TransferTaskState? _activeTransfer;
+  TransferTaskState? get activeTransfer => _activeTransfer;
+  final Map<String, _IncomingDownload> _downloads = {};
 
   bool _rendererReady = false;
   bool get rendererReady => _rendererReady;
@@ -139,7 +189,6 @@ class RemoteSessionController extends ChangeNotifier {
         .map((d) => RemoteDisplayInfo.fromJson(d as Map<String, dynamic>))
         .toList();
 
-    // authVerifier = sha256(authSalt + ":" + accessCode) (bytes)
     final verifierBytes =
         sha256.convert(utf8.encode('$authSalt:${profile.accessCode}')).bytes;
     final proof =
@@ -161,7 +210,7 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> _handleSessionReady(Map<String, dynamic> msg) async {
-    _setPhase(SessionPhase.negotiatingWebRtc, '正在建立端到端加密视频通道...');
+    _setPhase(SessionPhase.negotiatingWebRtc, '正在建立端到端加密音视频通道...');
 
     final iceRaw = (msg['iceServers'] as List<dynamic>?) ??
         const [
@@ -192,6 +241,10 @@ class RemoteSessionController extends ChangeNotifier {
       };
 
       _pc!.onTrack = (event) {
+        if (event.track.kind == 'audio') {
+          _remoteAudioTrack = event.track;
+          _remoteAudioTrack!.enabled = _audioEnabled;
+        }
         if (event.streams.isNotEmpty) {
           remoteRenderer.srcObject = event.streams.first;
           _safeNotify();
@@ -202,6 +255,7 @@ class RemoteSessionController extends ChangeNotifier {
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             _setPhase(SessionPhase.connected, '已连接');
+            _startClipboardWatcher();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
             _fail('WebRTC 连接建立失败（请检查局域网防火墙或 TURN 中继配置）');
@@ -217,9 +271,13 @@ class RemoteSessionController extends ChangeNotifier {
         }
       };
 
-      // 声明仅接收视频轨（阶段一）
+      // 声明同时接收视频轨与音频轨
       await _pc!.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      );
+      await _pc!.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
 
@@ -231,7 +289,7 @@ class RemoteSessionController extends ChangeNotifier {
           ..maxRetransmits = 0,
       );
 
-      // Channel #2: 键盘、按键、控制指令与状态遥测可靠通道
+      // Channel #2: 键盘、按键、控制指令、剪贴板与遥测可靠通道
       _controlDc = await _pc!.createDataChannel(
         'control',
         RTCDataChannelInit()..ordered = true,
@@ -241,9 +299,19 @@ class RemoteSessionController extends ChangeNotifier {
         _onControlMessage(message.text);
       };
 
+      // Channel #3: 独立文件浏览与分片传输通道
+      _fileDc = await _pc!.createDataChannel(
+        'file-transfer',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _fileDc!.onMessage = (message) {
+        if (message.isBinary) return;
+        _onFileMessage(message.text);
+      };
+
       final offer = await _pc!.createOffer({
         'offerToReceiveVideo': true,
-        'offerToReceiveAudio': false,
+        'offerToReceiveAudio': true,
       });
       await _pc!.setLocalDescription(offer);
 
@@ -275,17 +343,276 @@ class RemoteSessionController extends ChangeNotifier {
     );
   }
 
-  void _onControlMessage(String text) {
+  Future<void> _onControlMessage(String text) async {
     try {
       final map = jsonDecode(text) as Map<String, dynamic>;
-      if (map['t'] == 'host_stats') {
+      final t = map['t'] as String?;
+      if (t == 'host_stats') {
         _telemetry = HostTelemetry.fromJson(map);
         _activeDisplayId = _telemetry.displayId;
         _safeNotify();
+      } else if (t == 'clipboard_sync') {
+        final clipText = map['text'] as String?;
+        if (clipText != null && clipText.isNotEmpty) {
+          _lastClipboardHash = _sha256Hex(clipText);
+          await Clipboard.setData(ClipboardData(text: clipText));
+          _showToast('已同步台式机剪贴板');
+        }
       }
     } catch (_) {
-      // ignore malformed telemetry
+      // ignore
     }
+  }
+
+  // ============== 剪贴板自动同步 ==============
+
+  void _startClipboardWatcher() {
+    _clipboardTimer?.cancel();
+    _clipboardTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+      if (_disposed || !_clipboardAutoSync || _phase != SessionPhase.connected) {
+        return;
+      }
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text;
+      if (text == null || text.isEmpty || text.length > 200000) return;
+      final hash = _sha256Hex(text);
+      if (hash == _lastClipboardHash) return;
+      _lastClipboardHash = hash;
+      _sendOnControl({'t': 'clipboard_sync', 'text': text});
+    });
+  }
+
+  void setClipboardAutoSync(bool enabled) {
+    _clipboardAutoSync = enabled;
+    _safeNotify();
+  }
+
+  Future<void> pushLocalClipboardNow() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text == null || text.isEmpty) {
+      _showToast('当前本机剪贴板为空');
+      return;
+    }
+    _lastClipboardHash = _sha256Hex(text);
+    _sendOnControl({'t': 'clipboard_sync', 'text': text});
+    _showToast('已发送本机剪贴板到台式机');
+  }
+
+  // ============== 远程音频开关 ==============
+
+  void setAudioEnabled(bool enabled) {
+    _audioEnabled = enabled;
+    _remoteAudioTrack?.enabled = enabled;
+    _sendOnControl({'t': 'audio_config', 'enabled': enabled});
+    _showToast(enabled ? '已开启台式机声音' : '已静音台式机声音');
+    _safeNotify();
+  }
+
+  // ============== 独立通道文件浏览与传输 ==============
+
+  void listRemoteDirectory(String path) {
+    _fsLoading = true;
+    _fsError = null;
+    _safeNotify();
+    _sendOnFile({
+      't': 'fs_list_req',
+      'reqId': DateTime.now().millisecondsSinceEpoch.toString(),
+      'path': path,
+    });
+  }
+
+  void downloadRemoteFile(RemoteFsEntry entry) {
+    if (entry.isDir) return;
+    final transferId = 'dl-${DateTime.now().millisecondsSinceEpoch}';
+    _activeTransfer = TransferTaskState(
+      id: transferId,
+      fileName: entry.name,
+      isUpload: false,
+      totalBytes: entry.size,
+      transferredBytes: 0,
+    );
+    _safeNotify();
+    _sendOnFile({
+      't': 'fs_download_req',
+      'transferId': transferId,
+      'path': entry.path,
+    });
+  }
+
+  Future<void> uploadLocalFile(String localPath, String fileName) async {
+    final file = File(localPath);
+    if (!await file.exists()) return;
+    final totalSize = await file.length();
+    final transferId = 'ul-${DateTime.now().millisecondsSinceEpoch}';
+
+    _activeTransfer = TransferTaskState(
+      id: transferId,
+      fileName: fileName,
+      isUpload: true,
+      totalBytes: totalSize,
+      transferredBytes: 0,
+    );
+    _safeNotify();
+
+    _sendOnFile({
+      't': 'fs_upload_start',
+      'transferId': transferId,
+      'destDir': _currentRemotePath,
+      'name': fileName,
+      'size': totalSize,
+    });
+
+    const chunkSize = 32 * 1024;
+    final raf = await file.open();
+    var offset = 0;
+    try {
+      while (offset < totalSize) {
+        final bytes = await raf.read(chunkSize);
+        if (bytes.isEmpty) break;
+        _sendOnFile({
+          't': 'fs_chunk',
+          'transferId': transferId,
+          'offset': offset,
+          'data': base64Encode(bytes),
+        });
+        offset += bytes.length;
+        _activeTransfer = TransferTaskState(
+          id: transferId,
+          fileName: fileName,
+          isUpload: true,
+          totalBytes: totalSize,
+          transferredBytes: offset,
+        );
+        _safeNotify();
+        // 轻微节奏让出，保证 2K 120Hz 视频流不受上传拥塞影响
+        await Future<void>.delayed(const Duration(milliseconds: 6));
+      }
+      _sendOnFile({'t': 'fs_upload_end', 'transferId': transferId});
+    } finally {
+      await raf.close();
+    }
+  }
+
+  Future<void> _onFileMessage(String raw) async {
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+
+    final t = msg['t'] as String? ?? '';
+    switch (t) {
+      case 'fs_list_res':
+        _fsLoading = false;
+        _fsError = msg['error'] as String?;
+        _currentRemotePath = msg['path'] as String? ?? '';
+        _parentRemotePath = msg['parentPath'] as String? ?? '';
+        final rawEntries = msg['entries'] as List<dynamic>? ?? const [];
+        _remoteEntries = rawEntries
+            .map((e) => RemoteFsEntry.fromJson(e as Map<String, dynamic>))
+            .toList();
+        _safeNotify();
+        break;
+
+      case 'fs_download_meta':
+        final tid = msg['transferId'] as String? ?? '';
+        final name = msg['name'] as String? ?? 'download.bin';
+        final size = (msg['size'] as num?)?.toInt() ?? 0;
+        final dir = await _resolveDownloadDir();
+        var target = File('${dir.path}${Platform.pathSeparator}$name');
+        if (await target.exists()) {
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          target = File('${dir.path}${Platform.pathSeparator}${ts}_$name');
+        }
+        final sink = target.openWrite();
+        _downloads[tid] = _IncomingDownload(
+          transferId: tid,
+          fileName: name,
+          totalBytes: size,
+          sink: sink,
+          savedPath: target.path,
+        );
+        _activeTransfer = TransferTaskState(
+          id: tid,
+          fileName: name,
+          isUpload: false,
+          totalBytes: size,
+          transferredBytes: 0,
+        );
+        _safeNotify();
+        break;
+
+      case 'fs_chunk':
+        final tid = msg['transferId'] as String? ?? '';
+        final data = msg['data'] as String? ?? '';
+        final dl = _downloads[tid];
+        if (dl == null) return;
+        final bytes = base64Decode(data);
+        dl.sink.add(bytes);
+        dl.receivedBytes += bytes.length;
+        _activeTransfer = TransferTaskState(
+          id: tid,
+          fileName: dl.fileName,
+          isUpload: false,
+          totalBytes: dl.totalBytes,
+          transferredBytes: dl.receivedBytes,
+        );
+        _safeNotify();
+        break;
+
+      case 'fs_transfer_done':
+        final tid = msg['transferId'] as String? ?? '';
+        final ok = msg['ok'] as bool? ?? false;
+        final err = msg['error'] as String?;
+        final savedPath = msg['savedPath'] as String?;
+        final dl = _downloads.remove(tid);
+        if (dl != null) {
+          await dl.sink.flush();
+          await dl.sink.close();
+          _activeTransfer = TransferTaskState(
+            id: tid,
+            fileName: dl.fileName,
+            isUpload: false,
+            totalBytes: dl.totalBytes,
+            transferredBytes: dl.receivedBytes,
+            completed: ok,
+            error: err,
+            savedPath: dl.savedPath,
+          );
+          if (ok) {
+            _showToast('下载完成：${dl.fileName}');
+          }
+        } else if (_activeTransfer?.id == tid) {
+          _activeTransfer = TransferTaskState(
+            id: tid,
+            fileName: _activeTransfer!.fileName,
+            isUpload: true,
+            totalBytes: _activeTransfer!.totalBytes,
+            transferredBytes: _activeTransfer!.totalBytes,
+            completed: ok,
+            error: err,
+            savedPath: savedPath,
+          );
+          if (ok) {
+            _showToast('上传完成：${_activeTransfer!.fileName}');
+            listRemoteDirectory(_currentRemotePath);
+          }
+        }
+        _safeNotify();
+        break;
+    }
+  }
+
+  Future<Directory> _resolveDownloadDir() async {
+    try {
+      final dl = await getDownloadsDirectory();
+      if (dl != null) return dl;
+    } catch (_) {
+      // iOS 无 getDownloadsDirectory，回退 Documents 目录
+    }
+    return getApplicationDocumentsDirectory();
   }
 
   // ============== 远控输入与控制指令 API ==============
@@ -377,6 +704,13 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
+  void _sendOnFile(Map<String, dynamic> payload) {
+    final dc = _fileDc;
+    if (dc != null && dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      dc.send(RTCDataChannelMessage(jsonEncode(payload)));
+    }
+  }
+
   void _sendSignaling(Map<String, dynamic> payload) {
     try {
       _ws?.sink.add(jsonEncode(payload));
@@ -384,6 +718,18 @@ class RemoteSessionController extends ChangeNotifier {
       // ignore
     }
   }
+
+  void _showToast(String msg) {
+    _toastMessage = msg;
+    _toastTimer?.cancel();
+    _toastTimer = Timer(const Duration(seconds: 2), () {
+      _toastMessage = null;
+      _safeNotify();
+    });
+    _safeNotify();
+  }
+
+  String _sha256Hex(String text) => sha256.convert(utf8.encode(text)).toString();
 
   void _setPhase(SessionPhase next, String msg) {
     _phase = next;
@@ -418,10 +764,17 @@ class RemoteSessionController extends ChangeNotifier {
 
   Future<void> disconnect() async {
     _phase = SessionPhase.disconnected;
+    _clipboardTimer?.cancel();
+    _toastTimer?.cancel();
+    for (final dl in _downloads.values) {
+      await dl.sink.close();
+    }
+    _downloads.clear();
     await _wsSub?.cancel();
     await _ws?.sink.close();
     await _inputFastDc?.close();
     await _controlDc?.close();
+    await _fileDc?.close();
     await _pc?.close();
     if (_rendererReady) {
       remoteRenderer.srcObject = null;

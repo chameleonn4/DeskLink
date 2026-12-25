@@ -8,6 +8,7 @@ import '../models/host_profile.dart';
 import '../services/key_mapper.dart';
 import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
+import 'file_transfer_sheet.dart';
 
 class RemoteSessionPage extends StatefulWidget {
   const RemoteSessionPage({
@@ -257,6 +258,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _keyboardFocus.requestFocus();
   }
 
+  Future<void> _openFileTransferSheet() async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (_) => FileTransferSheet(
+        controller: _controller,
+        reduceTransparency: widget.preferences.reduceTransparency,
+      ),
+    );
+    _keyboardFocus.requestFocus();
+  }
+
   Future<void> _openSessionSettingsSheet() async {
     await showCupertinoModalPopup<void>(
       context: context,
@@ -352,16 +364,85 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                       ),
                     ),
                 ],
-                const SizedBox(height: 10),
-                CupertinoButton(
-                  onPressed: () {
-                    _controller.requestKeyframe();
-                    Navigator.of(ctx).pop();
-                  },
-                  child: Text(
-                    '刷新关键帧',
-                    style: TextStyle(color: AppleTokens.accentText(ctx)),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppleTokens.bgCell(ctx),
+                    borderRadius: BorderRadius.circular(12),
                   ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '双向剪贴板自动同步',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: AppleTokens.label(ctx),
+                            ),
+                          ),
+                          Text(
+                            '复制文本自动在台式机与本机互通',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppleTokens.label2(ctx),
+                            ),
+                          ),
+                        ],
+                      ),
+                      CupertinoSwitch(
+                        value: _controller.clipboardAutoSync,
+                        onChanged: (v) {
+                          _controller.setClipboardAutoSync(v);
+                          Navigator.of(ctx).pop();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        color: AppleTokens.fill2(ctx),
+                        onPressed: () {
+                          _controller.pushLocalClipboardNow();
+                          Navigator.of(ctx).pop();
+                        },
+                        child: Text(
+                          '发送本机剪贴板',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: AppleTokens.label(ctx),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        color: AppleTokens.fill2(ctx),
+                        onPressed: () {
+                          _controller.requestKeyframe();
+                          Navigator.of(ctx).pop();
+                        },
+                        child: Text(
+                          '刷新关键帧',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: AppleTokens.accentText(ctx),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -436,7 +517,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             // 连接中 / 断开 / 错误状态浮层
             if (!connected) _buildStatusOverlay(context),
 
-            // 2. Functional Layer: 悬浮于视频画面之上的 Clear Liquid Glass 顶部控制条
+            // 2. Functional Layer: 悬浮于视频画面之上的 Clear Liquid Glass 顶部控制条 + 轻量状态提示
             Positioned(
               top: 0,
               left: 0,
@@ -445,10 +526,36 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 bottom: false,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Center(
-                    child: _toolbarExpanded
-                        ? _buildExpandedToolbar(context)
-                        : _buildCollapsedGrabber(),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Center(
+                        child: _toolbarExpanded
+                            ? _buildExpandedToolbar(context)
+                            : _buildCollapsedGrabber(),
+                      ),
+                      if (_controller.toastMessage != null) ...[
+                        const SizedBox(height: 8),
+                        LiquidGlassSurface(
+                          variant: LiquidGlassVariant.clearOverMedia,
+                          reduceTransparency:
+                              widget.preferences.reduceTransparency,
+                          borderRadius: BorderRadius.circular(999),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            _controller.toastMessage!,
+                            style: const TextStyle(
+                              color: CupertinoColors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -640,6 +747,15 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
             // Group 2: 核心操作符号（无冗余边框，单色高对比）
             _ToolbarIconButton(
+              icon: _controller.audioEnabled
+                  ? CupertinoIcons.speaker_2_fill
+                  : CupertinoIcons.speaker_slash_fill,
+              tooltip: _controller.audioEnabled ? '静音远端声音' : '开启远端声音',
+              active: !_controller.audioEnabled,
+              onPressed: () =>
+                  _controller.setAudioEnabled(!_controller.audioEnabled),
+            ),
+            _ToolbarIconButton(
               icon: _touchMode == TouchInputMode.trackpad
                   ? CupertinoIcons.hand_draw
                   : CupertinoIcons.hand_point_left,
@@ -661,13 +777,18 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                   setState(() => _shortcutBarVisible = !_shortcutBarVisible),
             ),
             _ToolbarIconButton(
+              icon: CupertinoIcons.folder,
+              tooltip: '文件传输',
+              onPressed: _openFileTransferSheet,
+            ),
+            _ToolbarIconButton(
               icon: CupertinoIcons.textformat,
               tooltip: '文本直输',
               onPressed: _openTextInputDialog,
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.slider_horizontal_3,
-              tooltip: '画质与屏幕',
+              tooltip: '画质、屏幕与剪贴板',
               onPressed: _openSessionSettingsSheet,
             ),
             _ToolbarIconButton(

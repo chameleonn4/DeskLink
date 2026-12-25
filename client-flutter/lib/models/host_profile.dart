@@ -156,6 +156,7 @@ class HostTelemetry {
     this.width = 0,
     this.height = 0,
     this.displayId = 0,
+    this.audioActive = true,
   });
 
   final double fps;
@@ -164,6 +165,7 @@ class HostTelemetry {
   final int width;
   final int height;
   final int displayId;
+  final bool audioActive;
 
   factory HostTelemetry.fromJson(Map<String, dynamic> map) {
     return HostTelemetry(
@@ -173,8 +175,70 @@ class HostTelemetry {
       width: (map['width'] as num?)?.toInt() ?? 0,
       height: (map['height'] as num?)?.toInt() ?? 0,
       displayId: (map['displayId'] as num?)?.toInt() ?? 0,
+      audioActive: map['audioActive'] as bool? ?? true,
     );
   }
+}
+
+class RemoteFsEntry {
+  const RemoteFsEntry({
+    required this.name,
+    required this.path,
+    required this.isDir,
+    required this.size,
+    required this.modifiedMs,
+  });
+
+  final String name;
+  final String path;
+  final bool isDir;
+  final int size;
+  final int modifiedMs;
+
+  factory RemoteFsEntry.fromJson(Map<String, dynamic> map) {
+    return RemoteFsEntry(
+      name: map['name'] as String? ?? '',
+      path: map['path'] as String? ?? '',
+      isDir: map['isDir'] as bool? ?? false,
+      size: (map['size'] as num?)?.toInt() ?? 0,
+      modifiedMs: (map['modifiedMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get formattedSize {
+    if (isDir) return '文件夹';
+    if (size < 1024) return '$size B';
+    if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KB';
+    if (size < 1024 * 1024 * 1024) {
+      return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
+class TransferTaskState {
+  const TransferTaskState({
+    required this.id,
+    required this.fileName,
+    required this.isUpload,
+    required this.totalBytes,
+    required this.transferredBytes,
+    this.completed = false,
+    this.error,
+    this.savedPath,
+  });
+
+  final String id;
+  final String fileName;
+  final bool isUpload;
+  final int totalBytes;
+  final int transferredBytes;
+  final bool completed;
+  final String? error;
+  final String? savedPath;
+
+  double get progress =>
+      totalBytes <= 0 ? (completed ? 1.0 : 0.0) : (transferredBytes / totalBytes).clamp(0.0, 1.0);
 }
 
 class AppPreferences {

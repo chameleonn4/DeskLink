@@ -28,6 +28,25 @@ void main() {
     );
   });
 
+  test('文件大小人类可读格式化验证', () {
+    const f1 = RemoteFsEntry(
+      name: 'a.txt',
+      path: 'D:\\a.txt',
+      isDir: false,
+      size: 1536,
+      modifiedMs: 0,
+    );
+    const dir = RemoteFsEntry(
+      name: 'docs',
+      path: 'D:\\docs',
+      isDir: true,
+      size: 0,
+      modifiedMs: 0,
+    );
+    expect(f1.formattedSize, '1.5 KB');
+    expect(dir.formattedSize, '文件夹');
+  });
+
   testWidgets('DeskLinkApp 正常渲染首页', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const DeskLinkApp());

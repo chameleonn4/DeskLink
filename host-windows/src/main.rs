@@ -1,13 +1,16 @@
+mod audio;
 mod capture;
+mod clipboard;
 mod config;
 mod display;
+mod file_transfer;
 mod input;
 mod rtc;
 mod signaling;
 
 use anyhow::Result;
 use clap::Parser;
-use config::{collect_local_ipv4s, HostConfig};
+use config::{collect_local_interfaces, HostConfig};
 use display::enumerate_displays;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,7 +72,7 @@ async fn main() -> Result<()> {
     }
 
     let displays = enumerate_displays();
-    let local_ips = collect_local_ipv4s();
+    let local_ifaces = collect_local_interfaces();
     let port = cfg
         .direct_listen_addr
         .rsplit(':')
@@ -77,7 +80,7 @@ async fn main() -> Result<()> {
         .unwrap_or("19820");
 
     println!("============================================================");
-    println!("  DeskLink Windows Host v0.1.0 已就绪");
+    println!("  DeskLink Windows Host v0.2.0 (2K 120Hz + 音频 + 剪贴板 + 文件)");
     println!("------------------------------------------------------------");
     println!("  设备 ID      : {}", cfg.device_id);
     println!("  设备名称     : {}", cfg.device_name);
@@ -89,12 +92,15 @@ async fn main() -> Result<()> {
             d.id, d.name, d.width, d.height, d.left, d.top
         );
     }
-    println!("  局域网/组网直连地址 :");
-    if local_ips.is_empty() {
-        println!("    ws://127.0.0.1:{port}/ws");
+    println!("  推荐直连地址 :");
+    if local_ifaces.is_empty() {
+        println!("    [本机回环] ws://127.0.0.1:{port}/ws");
     } else {
-        for ip in &local_ips {
-            println!("    ws://{ip}:{port}/ws");
+        for iface in &local_ifaces {
+            println!(
+                "    [{} · {}] ws://{}:{port}/ws",
+                iface.kind, iface.name, iface.ip
+            );
         }
     }
     if let Some(ref relay) = cfg.relay_signaling_url {
