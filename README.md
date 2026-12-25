@@ -14,6 +14,10 @@ Windows 台式机（被控端） · Windows 笔记本 / iPad Air / iPhone（全�
   <a href="https://github.com/chameleonn4/DeskLink/releases/latest">
     <img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E7%BB%BF%E8%89%B2%E4%BE%BF%E6%90%BA%E7%89%88_%2F_%E5%85%A8%E9%83%A8%E7%89%88%E6%9C%AC-Releases-1C1917?style=for-the-badge" alt="GitHub Releases" />
   </a>
+  &nbsp;
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-Apache_2.0-2E9E5B?style=for-the-badge" alt="Apache 2.0 License" />
+  </a>
 </p>
 
 </div>
@@ -98,3 +102,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-release-windows.ps1 -
 ```
 
 iPad Air / iPhone 原生安装步骤请查阅 [docs/DEPLOYMENT_AND_IOS_BUILD.md](docs/DEPLOYMENT_AND_IOS_BUILD.md)。
+
+---
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 开源发布。
