@@ -60,11 +60,29 @@ impl HostConfig {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
 
-        let ffmpeg_path = if Path::new(r"D:\DevTools\ffmpeg\bin\ffmpeg.exe").exists() {
-            r"D:\DevTools\ffmpeg\bin\ffmpeg.exe".to_string()
-        } else {
-            "ffmpeg".to_string()
-        };
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let ffmpeg_path = exe_dir
+            .as_ref()
+            .and_then(|dir| {
+                let direct = dir.join("ffmpeg.exe");
+                if direct.exists() {
+                    return Some(direct.to_string_lossy().to_string());
+                }
+                let nested = dir.join("ffmpeg").join("bin").join("ffmpeg.exe");
+                if nested.exists() {
+                    return Some(nested.to_string_lossy().to_string());
+                }
+                None
+            })
+            .unwrap_or_else(|| {
+                if Path::new(r"D:\DevTools\ffmpeg\bin\ffmpeg.exe").exists() {
+                    r"D:\DevTools\ffmpeg\bin\ffmpeg.exe".to_string()
+                } else {
+                    "ffmpeg".to_string()
+                }
+            });
 
         let cfg = HostConfig {
             device_id,

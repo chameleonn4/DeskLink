@@ -463,9 +463,9 @@ class AccountDiscoveryService extends ChangeNotifier {
 
     await _syncAccountFileForWindowsHost(_session);
     try {
-      final hostDir = File(exePath).parent.parent.parent;
-      final configFile =
-          '${hostDir.path}${Platform.pathSeparator}config.local.json';
+      final hostExeFile = File(exePath);
+      final configFile = _resolveHostConfigPath(exePath);
+      final workDir = hostExeFile.parent;
       final args = <String>['--config', configFile];
       if (_session != null) {
         args.addAll(['--account', _session!.username]);
@@ -482,7 +482,7 @@ class AccountDiscoveryService extends ChangeNotifier {
       final proc = await Process.start(
         exePath,
         args,
-        workingDirectory: hostDir.existsSync() ? hostDir.path : null,
+        workingDirectory: workDir.existsSync() ? workDir.path : null,
         mode: ProcessStartMode.normal,
       );
       _managedHostProcess = proc;
@@ -606,9 +606,7 @@ class AccountDiscoveryService extends ChangeNotifier {
       if (exePath == null) {
         return '未找到 desklink-host.exe，请先编译 host-windows Release 版本';
       }
-      final hostDir = File(exePath).parent.parent.parent;
-      final configFile =
-          '${hostDir.path}${Platform.pathSeparator}config.local.json';
+      final configFile = _resolveHostConfigPath(exePath);
       final tr = '"$exePath" --config "$configFile"';
 
       final args = <String>[
@@ -640,14 +638,36 @@ class AccountDiscoveryService extends ChangeNotifier {
   }
 
   String? _locateLocalHostExe() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[
+      // 优先使用同目录随安装包一起分发的 desklink-host.exe（笔记本/新机开箱即用）
+      '$exeDir${Platform.pathSeparator}desklink-host.exe',
+      // 开发工作区回退路径
       r'd:\远程控制电脑项目\host-windows\target\release\desklink-host.exe',
-      '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}desklink-host.exe',
     ];
     for (final p in candidates) {
       if (File(p).existsSync()) return p;
     }
     return null;
+  }
+
+  /// 计算被控端配置文件路径：
+  /// - 打包安装版统一落盘在 %APPDATA%\DeskLink\host_config.json（避免安装目录权限受限且升级保留配置）
+  /// - 本地源码开发目录（target\release）继续兼容使用 host-windows\config.local.json
+  String _resolveHostConfigPath(String hostExePath) {
+    final normalized = hostExePath.toLowerCase();
+    if (normalized.contains(r'\target\release\') ||
+        normalized.contains('/target/release/')) {
+      final hostDir = File(hostExePath).parent.parent.parent;
+      return '${hostDir.path}${Platform.pathSeparator}config.local.json';
+    }
+    final appdata = Platform.environment['APPDATA'];
+    if (appdata != null && appdata.isNotEmpty) {
+      final dir = Directory('$appdata${Platform.pathSeparator}DeskLink');
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      return '${dir.path}${Platform.pathSeparator}host_config.json';
+    }
+    return '${File(hostExePath).parent.path}${Platform.pathSeparator}config.local.json';
   }
 
   Future<void> _syncAccountFileForWindowsHost(AccountSession? sess) async {

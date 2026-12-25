@@ -35,3 +35,6 @@ signaling-server/.env
 *.pem
 *.crt
 config.local.json
+
+# Packaged release bundles (published via GitHub Releases)
+dist/
