@@ -187,4 +187,37 @@ void main() {
     expect(info.height, 1440);
     expect(info.refreshHz, 240);
   });
+
+  test('Tailscale / EasyTier 跨网组网地址标准化与无缝回退路由验证', () {
+    expect(normalizeMeshEndpoint('100.82.10.5'), '100.82.10.5:19820');
+    expect(normalizeMeshEndpoint('ws://100.82.10.5:19820/ws'), '100.82.10.5:19820');
+    expect(normalizeMeshEndpoint('http://100.82.10.5:19999/'), '100.82.10.5:19999');
+
+    const meshOnly = AccountDevice(
+      deviceId: 'desktop-1',
+      deviceName: 'CHINAMI-436NCAU',
+      category: DeviceCategory.computer,
+      platform: 'windows',
+      online: true,
+      hostOnline: true,
+      meshIp: '100.82.10.5:19820',
+      fromMesh: true,
+    );
+    expect(meshOnly.directWsUrl, 'ws://100.82.10.5:19820/ws');
+    expect(meshOnly.routeBadge, contains('异地组网'));
+
+    const lanAndMesh = AccountDevice(
+      deviceId: 'desktop-1',
+      deviceName: 'CHINAMI-436NCAU',
+      category: DeviceCategory.computer,
+      platform: 'windows',
+      online: true,
+      hostOnline: true,
+      lanIp: '10.129.171.166',
+      meshIp: '100.82.10.5:19820',
+      fromLan: true,
+      fromMesh: true,
+    );
+    expect(lanAndMesh.directWsUrl, 'ws://10.129.171.166:19820/ws');
+  });
 }

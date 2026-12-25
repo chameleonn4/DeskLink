@@ -1,5 +1,5 @@
 use crate::capture::StreamSettings;
-use crate::config::{collect_local_ipv4s, HostConfig};
+use crate::config::{collect_local_ipv4s, collect_mesh_ipv4s, HostConfig};
 use crate::display::enumerate_displays;
 use crate::rtc::RtcSession;
 use anyhow::Result;
@@ -74,6 +74,49 @@ async fn handle_direct_client(stream: TcpStream, config: Arc<HostConfig>) -> Res
         match msg_type {
             "ping" => {
                 let _ = out_tx.send(json!({"type": "pong", "ts": val.get("ts").cloned().unwrap_or(json!(0))}));
+            }
+            "probe_account_peer" => {
+                // 供 Tailscale / EasyTier 跨网设备自动探测在线状态（严格校验同账号脱敏标签）
+                let client_tag = val
+                    .get("accountTag")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let host_tag = config.account_tag().unwrap_or_default();
+                let allowed = if !host_tag.is_empty() {
+                    !client_tag.is_empty() && client_tag == host_tag
+                } else {
+                    true
+                };
+                if !allowed {
+                    let _ = out_tx.send(json!({
+                        "type": "peer_denied",
+                        "reason": "ACCOUNT_MISMATCH"
+                    }));
+                    continue;
+                }
+                let displays = enumerate_displays();
+                let first = displays.first();
+                let direct_port: u16 = config
+                    .direct_listen_addr
+                    .rsplit(':')
+                    .next()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(19820);
+                let _ = out_tx.send(json!({
+                    "type": "peer_info",
+                    "deviceId": config.device_id,
+                    "deviceName": config.device_name,
+                    "category": "computer",
+                    "platform": "windows",
+                    "port": direct_port,
+                    "width": first.map(|d| d.width).unwrap_or(2560),
+                    "height": first.map(|d| d.height).unwrap_or(1440),
+                    "maxFps": config.default_fps,
+                    "monitorModel": first.map(|d| d.monitor_model.clone()).unwrap_or_default(),
+                    "modelId": first.map(|d| d.model_id.clone()).unwrap_or_default(),
+                    "meshIps": collect_mesh_ipv4s(),
+                }));
             }
             "request_challenge" => {
                 let session_id = Uuid::new_v4().to_string();

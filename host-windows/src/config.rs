@@ -176,25 +176,30 @@ pub fn collect_local_interfaces() -> Vec<LocalInterfaceIp> {
             let lower = name.to_lowercase();
             let ip_str = v4.to_string();
 
-            // 过滤代理 Fake-IP (198.18.0.0/15) 与 TUN 网卡
-            let is_proxy_tun = (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
-                || lower.contains("tun")
-                || lower.contains("clash")
-                || lower.contains("mihomo")
-                || lower.contains("meta");
-
-            // 过滤 WSL / Hyper-V / Docker / VMware 本地虚拟交换机
-            let is_vm_vswitch = lower.contains("vethernet")
-                || lower.contains("wsl")
-                || lower.contains("hyper-v")
-                || lower.contains("vmware")
-                || lower.contains("virtualbox")
-                || lower.contains("docker");
-
+            // 优先识别 Tailscale / EasyTier / ZeroTier / WireGuard 异地组网网卡，避免被下方 TUN 规则误伤
             let is_mesh_vpn = (octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127)
                 || lower.contains("tailscale")
                 || lower.contains("zerotier")
-                || lower.contains("easytier");
+                || lower.contains("easytier")
+                || lower.contains("wireguard")
+                || lower.starts_with("et_");
+
+            // 过滤代理 Fake-IP (198.18.0.0/15) 与代理 TUN 网卡
+            let is_proxy_tun = !is_mesh_vpn
+                && ((octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
+                    || lower.contains("tun")
+                    || lower.contains("clash")
+                    || lower.contains("mihomo")
+                    || lower.contains("meta"));
+
+            // 过滤 WSL / Hyper-V / Docker / VMware 本地虚拟交换机
+            let is_vm_vswitch = !is_mesh_vpn
+                && (lower.contains("vethernet")
+                    || lower.contains("wsl")
+                    || lower.contains("hyper-v")
+                    || lower.contains("vmware")
+                    || lower.contains("virtualbox")
+                    || lower.contains("docker"));
 
             if is_proxy_tun || is_vm_vswitch {
                 fallback.push(LocalInterfaceIp {
@@ -228,6 +233,14 @@ pub fn collect_local_interfaces() -> Vec<LocalInterfaceIp> {
         return fallback;
     }
     preferred
+}
+
+pub fn collect_mesh_ipv4s() -> Vec<String> {
+    collect_local_interfaces()
+        .into_iter()
+        .filter(|x| x.kind == "异地组网")
+        .map(|x| x.ip)
+        .collect()
 }
 
 pub fn collect_local_ipv4s() -> Vec<String> {

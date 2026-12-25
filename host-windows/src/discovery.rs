@@ -1,4 +1,4 @@
-use crate::config::{collect_local_interfaces, HostConfig};
+use crate::config::{collect_local_interfaces, collect_mesh_ipv4s, HostConfig};
 use crate::display::enumerate_displays;
 use serde_json::json;
 use std::sync::Arc;
@@ -47,6 +47,7 @@ pub async fn run_lan_discovery_beacon(config: Arc<HostConfig>) {
             .map(|d| (d.width, d.height))
             .unwrap_or((2560, 1440));
 
+        let mesh_ips = collect_mesh_ipv4s();
         let beacon = json!({
             "t": "desklink_lan_beacon",
             "deviceId": config.device_id,
@@ -55,6 +56,7 @@ pub async fn run_lan_discovery_beacon(config: Arc<HostConfig>) {
             "platform": "windows",
             "accountTag": config.account_tag().unwrap_or_default(),
             "ip": primary_ip,
+            "meshIps": mesh_ips,
             "port": direct_port,
             "width": w,
             "height": h,

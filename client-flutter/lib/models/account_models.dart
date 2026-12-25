@@ -82,6 +82,23 @@ enum DeviceCategory {
   mobile,
 }
 
+/// 将用户输入的 Tailscale / EasyTier 地址标准化为 `host:port`（默认端口 19820）
+String normalizeMeshEndpoint(String raw) {
+  var s = raw.trim();
+  if (s.isEmpty) return '';
+  s = s.replaceFirst(RegExp(r'^(wss?|https?)://', caseSensitive: false), '');
+  final slashIdx = s.indexOf('/');
+  if (slashIdx >= 0) {
+    s = s.substring(0, slashIdx);
+  }
+  s = s.trim();
+  if (s.isEmpty) return '';
+  if (!s.contains(':')) {
+    return '$s:19820';
+  }
+  return s;
+}
+
 class AccountDevice {
   const AccountDevice({
     required this.deviceId,
@@ -94,11 +111,13 @@ class AccountDevice {
     this.modelLabel = '',
     this.osLabel = '',
     this.lanIp,
+    this.meshIp,
     this.directPort = 19820,
     this.width = 2560,
     this.height = 1440,
     this.maxFps = 120,
     this.fromLan = false,
+    this.fromMesh = false,
     this.fromCloud = false,
   });
 
@@ -112,19 +131,34 @@ class AccountDevice {
   final String modelLabel;
   final String osLabel;
   final String? lanIp;
+  final String? meshIp;
   final int directPort;
   final int width;
   final int height;
   final int maxFps;
   final bool fromLan;
+  final bool fromMesh;
   final bool fromCloud;
 
-  String get directWsUrl =>
-      lanIp != null && lanIp!.isNotEmpty ? 'ws://$lanIp:$directPort/ws' : '';
+  /// 直连地址优先选择局域网 IP，离开局域网时自动无缝回退到 Tailscale / EasyTier 异地组网 IP
+  String get directWsUrl {
+    if (fromLan && lanIp != null && lanIp!.isNotEmpty) {
+      return 'ws://$lanIp:$directPort/ws';
+    }
+    if (meshIp != null && meshIp!.isNotEmpty) {
+      return meshIp!.contains(':') ? 'ws://$meshIp/ws' : 'ws://$meshIp:$directPort/ws';
+    }
+    if (lanIp != null && lanIp!.isNotEmpty) {
+      return 'ws://$lanIp:$directPort/ws';
+    }
+    return '';
+  }
 
   String get routeBadge {
+    if (fromLan && fromMesh) return '局域网直连 · 异地组网就绪';
     if (fromLan && fromCloud) return '局域网直连优先 · 云端在线';
     if (fromLan) return '局域网自动发现';
+    if (fromMesh) return '异地组网直连 (Tailscale / EasyTier)';
     if (fromCloud && hostOnline) return '账号云端在线';
     if (isThisDevice) return '当前设备';
     return '离线';

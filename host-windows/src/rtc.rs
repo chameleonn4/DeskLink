@@ -123,11 +123,21 @@ impl RtcSession {
         let mut registry = Registry::new();
         registry = register_default_interceptors(registry, &mut media_engine)?;
 
-        // 净化 ICE 网卡与 IP：启用本机 127.0.0.1 回环候选，彻底屏蔽代理 TUN (198.18.x.x) 与 WSL/Hyper-V 黑洞虚拟网卡
+        // 净化 ICE 网卡与 IP：启用本机 127.0.0.1 回环候选，放行 Tailscale/EasyTier 异地组网网卡，
+        // 同时彻底屏蔽代理 TUN (198.18.x.x) 与 WSL/Hyper-V 黑洞虚拟网卡
         let mut setting_engine = SettingEngine::default();
         setting_engine.set_include_loopback_candidate(true);
         setting_engine.set_interface_filter(Box::new(|iface_name: &str| {
             let lower = iface_name.to_lowercase();
+            // 显式放行 Tailscale / EasyTier / ZeroTier / WireGuard 异地组网虚拟网卡
+            if lower.contains("tailscale")
+                || lower.contains("easytier")
+                || lower.contains("zerotier")
+                || lower.contains("wireguard")
+                || lower.starts_with("et_")
+            {
+                return true;
+            }
             !(lower.contains("tun")
                 || lower.contains("clash")
                 || lower.contains("mihomo")

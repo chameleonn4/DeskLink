@@ -27,6 +27,7 @@ class AccountDiscoveryService extends ChangeNotifier {
   static const _accountKey = 'desklink_account_session_v1';
   static const _localRegistryKey = 'desklink_local_accounts_v1';
   static const _localHostWantedKey = 'desklink_local_host_wanted_v1';
+  static const _meshPeersKey = 'desklink_mesh_peers_v1';
   static const int lanDiscoveryPort = 19822;
 
   final DeviceIdentityService _identityService = DeviceIdentityService();
@@ -47,10 +48,18 @@ class AccountDiscoveryService extends ChangeNotifier {
   String? get lastError => _lastError;
 
   final Map<String, _LanBeaconRecord> _lanDevices = {};
+  final Map<String, _LanBeaconRecord> _meshDevices = {};
+  final Map<String, String> _meshEndpointToDeviceName = {};
+  List<String> _savedMeshPeers = [];
+  List<String> get savedMeshPeers => List.unmodifiable(_savedMeshPeers);
+  List<String> _localMeshIps = [];
+  List<String> get localMeshIps => List.unmodifiable(_localMeshIps);
   List<AccountDevice> _cloudDevices = const [];
 
   RawDatagramSocket? _udpSocket;
   Timer? _lanGcTimer;
+  Timer? _meshProbeTimer;
+  bool _probingMesh = false;
   WebSocketChannel? _cloudWs;
   StreamSubscription? _cloudSub;
   Timer? _cloudReconnectTimer;
@@ -82,8 +91,15 @@ class AccountDiscoveryService extends ChangeNotifier {
     }
 
     _localHostWanted = prefs.getBool(_localHostWantedKey) ?? false;
+    _savedMeshPeers = (prefs.getStringList(_meshPeersKey) ?? const <String>[])
+        .map(normalizeMeshEndpoint)
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    _localMeshIps = await _detectLocalMeshIps();
 
     await _startLanDiscoveryListener();
+    _startMeshPeerProbeLoop();
     if (_session != null) {
       await _syncAccountFileForWindowsHost(_session);
       if (_session!.hasCloudServer) {
@@ -141,7 +157,32 @@ class AccountDiscoveryService extends ChangeNotifier {
       );
     }
 
-    // 2. 合并局域网 UDP 实时发现的同账号设备（局域网发现标记为优先直连）
+    // 2. 合并异地组网 (Tailscale / EasyTier) 实时探测到的同账号在线设备
+    for (final rec in _meshDevices.values) {
+      final mesh = rec.device;
+      final existing = merged[mesh.deviceId];
+      merged[mesh.deviceId] = AccountDevice(
+        deviceId: mesh.deviceId,
+        deviceName: mesh.deviceName,
+        category: mesh.category,
+        platform: mesh.platform,
+        online: true,
+        hostOnline: true,
+        isThisDevice: mesh.deviceId == localDeviceId,
+        modelLabel: mesh.modelLabel,
+        lanIp: existing?.lanIp ?? mesh.lanIp,
+        meshIp: mesh.meshIp,
+        directPort: mesh.directPort,
+        width: mesh.width,
+        height: mesh.height,
+        maxFps: mesh.maxFps,
+        fromLan: existing?.fromLan ?? false,
+        fromMesh: true,
+        fromCloud: existing?.fromCloud ?? false,
+      );
+    }
+
+    // 3. 合并局域网 UDP 实时发现的同账号设备（局域网发现标记为优先直连）
     for (final rec in _lanDevices.values) {
       final lan = rec.device;
       final existing = merged[lan.deviceId];
@@ -153,20 +194,26 @@ class AccountDiscoveryService extends ChangeNotifier {
         online: true,
         hostOnline: true,
         isThisDevice: lan.deviceId == localDeviceId,
+        modelLabel: (existing?.modelLabel.isNotEmpty ?? false)
+            ? existing!.modelLabel
+            : lan.modelLabel,
         lanIp: lan.lanIp,
+        meshIp: lan.meshIp ?? existing?.meshIp,
         directPort: lan.directPort,
         width: lan.width,
         height: lan.height,
         maxFps: lan.maxFps,
         fromLan: true,
+        fromMesh: existing?.fromMesh ?? false,
         fromCloud: existing?.fromCloud ?? false,
       );
     }
 
-    // 3. 无论是否登录账号，始终将“本机”展示在全部设备首位（带真实设备名、设备 ID、系统型号与本机标签）
+    // 4. 无论是否登录账号，始终将“本机”展示在全部设备首位（带真实设备名、设备 ID、系统型号与本机标签）
     final id = _localIdentity;
     if (id != null) {
       final self = merged[id.deviceId];
+      final detectedMesh = _localMeshIps.isNotEmpty ? _localMeshIps.first : null;
       merged[id.deviceId] = AccountDevice(
         deviceId: id.deviceId,
         deviceName: id.deviceName,
@@ -178,11 +225,13 @@ class AccountDiscoveryService extends ChangeNotifier {
         modelLabel: id.modelLabel,
         osLabel: id.osLabel,
         lanIp: self?.lanIp ?? id.lanIp ?? (_localHostRunning ? '127.0.0.1' : null),
+        meshIp: detectedMesh ?? self?.meshIp,
         directPort: self?.directPort ?? 19820,
         width: self?.width ?? 2560,
         height: self?.height ?? 1440,
         maxFps: self?.maxFps ?? 120,
         fromLan: (self?.fromLan ?? false) || _localHostRunning,
+        fromMesh: (self?.fromMesh ?? false) || (detectedMesh != null && _localHostRunning),
         fromCloud: self?.fromCloud ?? false,
       );
     }
@@ -312,12 +361,15 @@ class AccountDiscoveryService extends ChangeNotifier {
     await _syncAccountFileForWindowsHost(_session);
 
     _lanDevices.clear();
+    _meshDevices.clear();
     _cloudDevices = const [];
     if (_session!.hasCloudServer) {
       _connectCloudDirectory();
     } else {
       _disconnectCloudDirectory();
     }
+    // 切换账号后立即重新探测已保存的 Tailscale / EasyTier 跨网节点
+    probeSavedMeshPeers();
     // 若本机被控服务正在运行，登录/切换账号后自动平滑重启使其立即归属新账号
     if (Platform.isWindows && (_localHostRunning || _localHostWanted)) {
       await toggleLocalWindowsHost(false, persistChoice: false);
@@ -331,6 +383,8 @@ class AccountDiscoveryService extends ChangeNotifier {
     _session = null;
     _cloudDevices = const [];
     _lanDevices.clear();
+    _meshDevices.clear();
+    _meshEndpointToDeviceName.clear();
     _disconnectCloudDirectory();
     if (Platform.isWindows && _localHostRunning) {
       await toggleLocalWindowsHost(false, persistChoice: true);
@@ -341,14 +395,14 @@ class AccountDiscoveryService extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// 根据发现到的同账号设备，智能生成免密连接用的 HostProfile（局域网直连优先，云端 P2P 兜底）
+  /// 根据发现到的同账号设备，智能生成免密连接用的 HostProfile（局域网/异地组网直连优先，云端兜底）
   HostProfile buildConnectProfile(
     AccountDevice device, {
     QualityPreset quality = QualityPreset.ultra2k120,
   }) {
     final s = _session;
-    // 1. 局域网已发现，走最低延迟直连 + 同账号派生密钥免密鉴权
-    if (device.fromLan && device.directWsUrl.isNotEmpty) {
+    // 1. 局域网或 Tailscale / EasyTier 异地组网已发现，走最低延迟 P2P 直连 + 同账号派生密钥免密鉴权
+    if ((device.fromLan || device.fromMesh) && device.directWsUrl.isNotEmpty) {
       return HostProfile(
         id: 'acct-${device.deviceId}',
         name: device.deviceName,
@@ -666,6 +720,21 @@ class AccountDiscoveryService extends ChangeNotifier {
     final ip = (msg['ip'] as String?)?.isNotEmpty == true
         ? msg['ip'] as String
         : dg.address.address;
+    final port = (msg['port'] as num?)?.toInt() ?? 19820;
+    final rawMeshIps = (msg['meshIps'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    // 同 Wi-Fi 下若台式机携带了 Tailscale / EasyTier 组网 IP，自动静默记住，跨 Wi-Fi 后无需再手填
+    if (deviceId != localDeviceId && rawMeshIps.isNotEmpty) {
+      for (final mip in rawMeshIps) {
+        final ep = normalizeMeshEndpoint('$mip:$port');
+        if (ep.isNotEmpty && !_savedMeshPeers.contains(ep)) {
+          _rememberMeshPeerSilently(ep);
+        }
+      }
+    }
+
     final device = AccountDevice(
       deviceId: deviceId,
       deviceName: msg['deviceName'] as String? ?? deviceId,
@@ -675,7 +744,8 @@ class AccountDiscoveryService extends ChangeNotifier {
       hostOnline: true,
       isThisDevice: deviceId == localDeviceId,
       lanIp: ip,
-      directPort: (msg['port'] as num?)?.toInt() ?? 19820,
+      meshIp: rawMeshIps.isNotEmpty ? rawMeshIps.first : null,
+      directPort: port,
       width: (msg['width'] as num?)?.toInt() ?? 2560,
       height: (msg['height'] as num?)?.toInt() ?? 1440,
       maxFps: (msg['maxFps'] as num?)?.toInt() ?? 120,
@@ -686,6 +756,182 @@ class AccountDiscoveryService extends ChangeNotifier {
       seenAt: DateTime.now(),
     );
     _safeNotify();
+  }
+
+  // ============== 引擎 1.5：Tailscale / EasyTier 异地组网自动探测 ==============
+
+  Future<List<String>> _detectLocalMeshIps() async {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const [];
+    }
+    final result = <String>[];
+    try {
+      final ifaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in ifaces) {
+        final lower = iface.name.toLowerCase();
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          final parts = ip.split('.');
+          if (parts.length != 4) continue;
+          final o0 = int.tryParse(parts[0]) ?? 0;
+          final o1 = int.tryParse(parts[1]) ?? 0;
+          final isCgnat = o0 == 100 && o1 >= 64 && o1 <= 127;
+          final isNamedMesh = lower.contains('tailscale') ||
+              lower.contains('easytier') ||
+              lower.contains('zerotier') ||
+              lower.contains('wireguard') ||
+              lower.startsWith('et_');
+          if ((isCgnat || isNamedMesh) && !result.contains(ip)) {
+            result.add(ip);
+          }
+        }
+      }
+    } catch (_) {
+      // ignore
+    }
+    return result;
+  }
+
+  Future<void> refreshLocalMeshIps() async {
+    _localMeshIps = await _detectLocalMeshIps();
+    _safeNotify();
+  }
+
+  String? meshPeerOnlineName(String endpoint) => _meshEndpointToDeviceName[endpoint];
+
+  Future<String?> addMeshPeer(String rawInput) async {
+    final ep = normalizeMeshEndpoint(rawInput);
+    if (ep.isEmpty) {
+      return '请输入有效的 Tailscale / EasyTier 组网 IP（例如 100.82.10.5）';
+    }
+    if (!_savedMeshPeers.contains(ep)) {
+      _savedMeshPeers = [..._savedMeshPeers, ep];
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_meshPeersKey, _savedMeshPeers);
+      _safeNotify();
+    }
+    await probeSavedMeshPeers();
+    return null;
+  }
+
+  Future<void> removeMeshPeer(String endpoint) async {
+    _savedMeshPeers = _savedMeshPeers.where((e) => e != endpoint).toList();
+    _meshEndpointToDeviceName.remove(endpoint);
+    _meshDevices.removeWhere((_, rec) => rec.device.meshIp == endpoint);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_meshPeersKey, _savedMeshPeers);
+    _safeNotify();
+  }
+
+  Future<void> _rememberMeshPeerSilently(String endpoint) async {
+    if (_savedMeshPeers.contains(endpoint)) return;
+    _savedMeshPeers = [..._savedMeshPeers, endpoint];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_meshPeersKey, _savedMeshPeers);
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  void _startMeshPeerProbeLoop() {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    _meshProbeTimer?.cancel();
+    probeSavedMeshPeers();
+    _meshProbeTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      probeSavedMeshPeers();
+    });
+  }
+
+  Future<void> probeSavedMeshPeers() async {
+    if (_disposed ||
+        _probingMesh ||
+        kIsWeb ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_savedMeshPeers.isEmpty) {
+      if (_meshDevices.isNotEmpty) {
+        _meshDevices.clear();
+        _meshEndpointToDeviceName.clear();
+        _safeNotify();
+      }
+      return;
+    }
+    _probingMesh = true;
+    try {
+      final endpoints = List<String>.from(_savedMeshPeers);
+      final found = <String, _LanBeaconRecord>{};
+      final epNames = <String, String>{};
+      await Future.wait(endpoints.map((ep) async {
+        final dev = await _probeSingleMeshPeer(ep);
+        if (dev != null) {
+          found[dev.deviceId] = _LanBeaconRecord(
+            device: dev,
+            seenAt: DateTime.now(),
+          );
+          epNames[ep] = dev.deviceName;
+        }
+      }));
+      if (_disposed) return;
+      _meshDevices
+        ..clear()
+        ..addAll(found);
+      _meshEndpointToDeviceName
+        ..clear()
+        ..addAll(epNames);
+      _safeNotify();
+    } finally {
+      _probingMesh = false;
+    }
+  }
+
+  Future<AccountDevice?> _probeSingleMeshPeer(String endpoint) async {
+    WebSocket? ws;
+    try {
+      ws = await WebSocket.connect('ws://$endpoint/ws')
+          .timeout(const Duration(milliseconds: 1800));
+      ws.add(jsonEncode({
+        'type': 'probe_account_peer',
+        'accountTag': _session?.accountTag ?? '',
+      }));
+      final raw = await ws.first.timeout(const Duration(milliseconds: 1800));
+      final msg = jsonDecode(raw.toString()) as Map<String, dynamic>;
+      if (msg['type'] != 'peer_info') return null;
+
+      final deviceId = msg['deviceId'] as String? ?? endpoint;
+      final port = (msg['port'] as num?)?.toInt() ?? 19820;
+      final model = (msg['monitorModel'] as String? ?? '').trim();
+      final modelId = (msg['modelId'] as String? ?? '').trim();
+      final modelDesc = model.isNotEmpty
+          ? (modelId.isNotEmpty ? '$model ($modelId)' : model)
+          : '';
+      return AccountDevice(
+        deviceId: deviceId,
+        deviceName: msg['deviceName'] as String? ?? deviceId,
+        category: DeviceCategory.computer,
+        platform: msg['platform'] as String? ?? 'windows',
+        online: true,
+        hostOnline: true,
+        isThisDevice: deviceId == localDeviceId,
+        modelLabel: modelDesc,
+        meshIp: endpoint,
+        directPort: port,
+        width: (msg['width'] as num?)?.toInt() ?? 2560,
+        height: (msg['height'] as num?)?.toInt() ?? 1440,
+        maxFps: (msg['maxFps'] as num?)?.toInt() ?? 120,
+        fromMesh: true,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await ws?.close();
+      } catch (_) {}
+    }
   }
 
   // ============== 引擎 2：云端账号设备目录 WebSocket ==============
@@ -801,6 +1047,7 @@ class AccountDiscoveryService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _lanGcTimer?.cancel();
+    _meshProbeTimer?.cancel();
     _udpSocket?.close();
     _disconnectCloudDirectory();
     _managedHostProcess?.kill();

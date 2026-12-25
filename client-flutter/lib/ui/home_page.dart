@@ -214,6 +214,25 @@ class _HomePageState extends State<HomePage> {
                                   value: device.modelLabel,
                                 ),
                               ],
+                              if (device.meshIp != null &&
+                                  device.meshIp!.isNotEmpty) ...[
+                                _DeviceInfoDivider(),
+                                _DeviceInfoKVRow(
+                                  label: '异地组网 IP',
+                                  value: device.meshIp!,
+                                  trailing: TactileButton(
+                                    variant: TactileButtonVariant.tertiary,
+                                    size: TactileButtonSize.compact,
+                                    label: copiedTip == 'mesh' ? '已复制' : '复制',
+                                    onPressed: () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(text: device.meshIp!),
+                                      );
+                                      setModalState(() => copiedTip = 'mesh');
+                                    },
+                                  ),
+                                ),
+                              ],
                               if (device.directWsUrl.isNotEmpty) ...[
                                 _DeviceInfoDivider(),
                                 _DeviceInfoKVRow(
@@ -289,6 +308,324 @@ class _HomePageState extends State<HomePage> {
       builder: (_) => AccountLoginSheet(
         accountService: _accountService,
         reduceTransparency: _prefs.reduceTransparency,
+      ),
+    );
+  }
+
+  Future<void> _openMeshPeersSheet() async {
+    await _accountService.refreshLocalMeshIps();
+    if (!mounted) return;
+    final ipCtrl = TextEditingController();
+    String? errorMsg;
+    var copiedIp = '';
+    var adding = false;
+
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final isDark = AppleTokens.isDark(ctx);
+          final labelColor = AppleTokens.label(ctx);
+          final subColor = AppleTokens.label2(ctx);
+          final localMeshIps = _accountService.localMeshIps;
+          final savedPeers = _accountService.savedMeshPeers;
+
+          return SafeArea(
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 520),
+                margin: const EdgeInsets.all(16),
+                child: LiquidGlassSurface(
+                  variant: LiquidGlassVariant.regular,
+                  reduceTransparency: _prefs.reduceTransparency,
+                  borderRadius: BorderRadius.circular(AppleTokens.radius22),
+                  padding: const EdgeInsets.all(20),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '跨网异地组网直连',
+                                    style: TextStyle(
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.w700,
+                                      color: labelColor,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '配合 Tailscale / EasyTier，跨 Wi-Fi 与 5G 同样零服务器免密一键连',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: subColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TactileButton(
+                              variant: TactileButtonVariant.ghost,
+                              size: TactileButtonSize.compact,
+                              borderRadius: 999,
+                              leadingIcon: CupertinoIcons.xmark,
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 本机检测到的组网 IP
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppleTokens.bgCell(ctx),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    '本机异地组网 IP',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: labelColor,
+                                    ),
+                                  ),
+                                  TactileButton(
+                                    variant: TactileButtonVariant.ghost,
+                                    size: TactileButtonSize.compact,
+                                    leadingIcon: CupertinoIcons.refresh,
+                                    label: '重新检测',
+                                    onPressed: () async {
+                                      await _accountService
+                                          .refreshLocalMeshIps();
+                                      setModalState(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              if (localMeshIps.isEmpty)
+                                Text(
+                                  '尚未检测到 Tailscale / EasyTier 虚拟网卡。安装并登录你的组网账号后，这里会自动显示本机 100.x.x.x 组网 IP。',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: subColor,
+                                  ),
+                                )
+                              else
+                                for (final ip in localMeshIps)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              decoration: BoxDecoration(
+                                                color: AppleTokens.green(ctx),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              ip,
+                                              style: TextStyle(
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: labelColor,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        TactileButton(
+                                          variant:
+                                              TactileButtonVariant.tertiary,
+                                          size: TactileButtonSize.compact,
+                                          label: copiedIp == ip ? '已复制' : '复制 IP',
+                                          onPressed: () async {
+                                            await Clipboard.setData(
+                                              ClipboardData(text: ip),
+                                            );
+                                            setModalState(() => copiedIp = ip);
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 添加台式机的跨网 IP（一次绑定，永久自动探测在线状态）
+                        _AppleFormField(
+                          label: '绑定台式机的 Tailscale / EasyTier IP（仅填 IP 即可，无需密码）',
+                          controller: ipCtrl,
+                          placeholder: '例如：100.82.10.5',
+                          isDark: isDark,
+                        ),
+                        if (errorMsg != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            errorMsg!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: AppleTokens.redFill(ctx),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        TactileButton(
+                          variant: TactileButtonVariant.primary,
+                          size: TactileButtonSize.regular,
+                          expand: true,
+                          label: adding ? '正在探测在线状态...' : '添加并自动探测',
+                          onPressed: adding
+                              ? null
+                              : () async {
+                                  setModalState(() {
+                                    adding = true;
+                                    errorMsg = null;
+                                  });
+                                  final err = await _accountService
+                                      .addMeshPeer(ipCtrl.text);
+                                  if (!ctx.mounted) return;
+                                  setModalState(() {
+                                    adding = false;
+                                    errorMsg = err;
+                                    if (err == null) ipCtrl.clear();
+                                  });
+                                },
+                        ),
+
+                        const SizedBox(height: 16),
+                        Text(
+                          '已记住的跨网主机 (${savedPeers.length})',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: subColor,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        if (savedPeers.isEmpty)
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: AppleTokens.bgCell(ctx),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Text(
+                              '暂未绑定。在笔记本/iPad/iPhone 上填一次台式机的 Tailscale IP（或同 Wi-Fi 下自动记住一次），之后跨任何网络打开软件都会在「全部设备」里自动亮绿上线。',
+                              style: TextStyle(fontSize: 12.5, color: subColor),
+                            ),
+                          )
+                        else
+                          Container(
+                            decoration: BoxDecoration(
+                              color: AppleTokens.bgCell(ctx),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Column(
+                              children: [
+                                for (var i = 0; i < savedPeers.length; i++) ...[
+                                  if (i > 0) _DeviceInfoDivider(),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            color: _accountService
+                                                        .meshPeerOnlineName(
+                                                            savedPeers[i]) !=
+                                                    null
+                                                ? AppleTokens.green(ctx)
+                                                : AppleTokens.gray,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                _accountService
+                                                        .meshPeerOnlineName(
+                                                            savedPeers[i]) ??
+                                                    savedPeers[i],
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: labelColor,
+                                                ),
+                                              ),
+                                              Text(
+                                                _accountService
+                                                            .meshPeerOnlineName(
+                                                                savedPeers[
+                                                                    i]) !=
+                                                        null
+                                                    ? '${savedPeers[i]} · 在线（已加入全部设备）'
+                                                    : '${savedPeers[i]} · 等待上线',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: subColor,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        TactileButton(
+                                          variant: TactileButtonVariant.ghost,
+                                          size: TactileButtonSize.compact,
+                                          label: '移除',
+                                          onPressed: () async {
+                                            await _accountService
+                                                .removeMeshPeer(savedPeers[i]);
+                                            setModalState(() {});
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -982,15 +1319,31 @@ class _HomePageState extends State<HomePage> {
                       color: AppleTokens.label(context),
                     ),
                   ),
-                  TactileButton(
-                    variant: loggedIn
-                        ? TactileButtonVariant.secondary
-                        : TactileButtonVariant.primary,
-                    size: TactileButtonSize.regular,
-                    label: loggedIn
-                        ? '切换账号 (${_accountService.session!.username})'
-                        : '登录 / 注册账号',
-                    onPressed: _openAccountLogin,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      TactileButton(
+                        variant: TactileButtonVariant.secondary,
+                        size: TactileButtonSize.regular,
+                        leadingIcon: CupertinoIcons.globe,
+                        label: _accountService.savedMeshPeers.isEmpty
+                            ? '跨网组网'
+                            : '跨网组网 (${_accountService.savedMeshPeers.length})',
+                        onPressed: _openMeshPeersSheet,
+                      ),
+                      TactileButton(
+                        variant: loggedIn
+                            ? TactileButtonVariant.secondary
+                            : TactileButtonVariant.primary,
+                        size: TactileButtonSize.regular,
+                        label: loggedIn
+                            ? '切换账号 (${_accountService.session!.username})'
+                            : '登录 / 注册账号',
+                        onPressed: _openAccountLogin,
+                      ),
+                    ],
                   ),
                 ],
               ),
