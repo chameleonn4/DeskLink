@@ -10,6 +10,7 @@ import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
 import 'display_privacy_sheet.dart';
 import 'file_transfer_sheet.dart';
+import 'tactile_button.dart';
 
 class RemoteSessionPage extends StatefulWidget {
   const RemoteSessionPage({
@@ -460,38 +461,28 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 Row(
                   children: [
                     Expanded(
-                      child: CupertinoButton(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        color: AppleTokens.fill2(ctx),
+                      child: TactileButton(
+                        variant: TactileButtonVariant.secondary,
+                        size: TactileButtonSize.compact,
+                        expand: true,
+                        label: '发送本机剪贴板',
                         onPressed: () {
                           _controller.pushLocalClipboardNow();
                           Navigator.of(ctx).pop();
                         },
-                        child: Text(
-                          '发送本机剪贴板',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: AppleTokens.label(ctx),
-                          ),
-                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: CupertinoButton(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        color: AppleTokens.fill2(ctx),
+                      child: TactileButton(
+                        variant: TactileButtonVariant.tertiary,
+                        size: TactileButtonSize.compact,
+                        expand: true,
+                        label: '刷新关键帧',
                         onPressed: () {
                           _controller.requestKeyframe();
                           Navigator.of(ctx).pop();
                         },
-                        child: Text(
-                          '刷新关键帧',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: AppleTokens.accentText(ctx),
-                          ),
-                        ),
                       ),
                     ),
                   ],
@@ -868,24 +859,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             Container(width: 1, height: 18, color: const Color(0x33FFFFFF)),
             const SizedBox(width: 6),
 
-            // Group 3: 唯一高对比度红色断开按钮
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: const Size(44, 32),
-              borderRadius: BorderRadius.circular(999),
-              color: AppleTokens.redFillDark,
+            // Group 3: 拟物红色危险断开按钮
+            TactileButton(
+              variant: TactileButtonVariant.destructive,
+              size: TactileButtonSize.compact,
+              borderRadius: 999,
+              forceDark: true,
+              label: '断开',
               onPressed: () async {
                 await _controller.disconnect();
                 if (context.mounted) Navigator.of(context).pop();
               },
-              child: const Text(
-                '断开',
-                style: TextStyle(
-                  color: CupertinoColors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
             ),
           ],
         ),
@@ -989,14 +973,16 @@ class _ToolbarIconButton extends StatelessWidget {
     return Semantics(
       label: tooltip,
       button: true,
-      child: CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        minimumSize: const Size(44, 36),
-        onPressed: onPressed,
-        child: Icon(
-          icon,
-          size: 19,
-          color: active ? AppleTokens.accentDark : CupertinoColors.white,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: TactileButton(
+          variant: TactileButtonVariant.ghost,
+          size: TactileButtonSize.compact,
+          forceDark: true,
+          active: active,
+          borderRadius: 9,
+          leadingIcon: icon,
+          onPressed: onPressed,
         ),
       ),
     );
@@ -1018,20 +1004,16 @@ class _KeyChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(right: 6),
-      child: CupertinoButton(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        minimumSize: const Size(44, 38),
-        borderRadius: BorderRadius.circular(10),
-        color: latched ? AppleTokens.accentFillDark : const Color(0x33FFFFFF),
+      child: TactileButton(
+        variant: latched
+            ? TactileButtonVariant.primary
+            : TactileButtonVariant.secondary,
+        size: TactileButtonSize.compact,
+        forceDark: true,
+        active: latched,
+        borderRadius: 9,
+        label: label,
         onPressed: onTap,
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: CupertinoColors.white,
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
       ),
     );
   }

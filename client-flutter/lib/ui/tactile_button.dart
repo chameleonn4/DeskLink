@@ -1,0 +1,717 @@
+import 'dart:io';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../theme/apple_tokens.dart';
+
+/// 5 层级富有物理按压手感的现代拟物按钮（参考《999 个小技巧》No.001 + Apple 精密质感）
+/// - primary: 深石板实体主键（中性克制，每功能区最多 1 个主 CTA）
+/// - secondary: 凸起白/亮面按键（次要操作）
+/// - tertiary: 柔和浅灰实体按键（第三级辅助操作）
+/// - ghost: 无底色 -> 悬停浮现淡灰底 -> 按下轻微内凹（Recessed Well）
+/// - text: 中性灰带细下划线 -> 悬停右侧箭头平滑右移
+/// - destructive: 危险/断开专用（保留完全一致的 5 层光影材质）
+enum TactileButtonVariant {
+  primary,
+  secondary,
+  tertiary,
+  ghost,
+  text,
+  destructive,
+}
+
+enum TactileButtonSize {
+  compact,
+  regular,
+  large,
+}
+
+class TactileButton extends StatefulWidget {
+  const TactileButton({
+    super.key,
+    required this.onPressed,
+    this.label,
+    this.child,
+    this.leadingIcon,
+    this.trailingIcon,
+    this.variant = TactileButtonVariant.secondary,
+    this.size = TactileButtonSize.regular,
+    this.expand = false,
+    this.borderRadius,
+    this.forceDark = false,
+    this.active = false,
+  });
+
+  final VoidCallback? onPressed;
+  final String? label;
+  final Widget? child;
+  final IconData? leadingIcon;
+  final IconData? trailingIcon;
+  final TactileButtonVariant variant;
+  final TactileButtonSize size;
+  final bool expand;
+  final double? borderRadius;
+  /// 叠加在纯黑/视频画布之上（如 Clear Glass 工具栏）时设为 true
+  final bool forceDark;
+  /// 用于开关/选中态高亮（例如隐私屏开启、修饰键锁存）
+  final bool active;
+
+  @override
+  State<TactileButton> createState() => _TactileButtonState();
+}
+
+class _TactileButtonState extends State<TactileButton> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  bool get _enabled => widget.onPressed != null;
+
+  EdgeInsets get _padding => switch (widget.size) {
+        TactileButtonSize.compact =>
+          const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        TactileButtonSize.regular =>
+          const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+        TactileButtonSize.large =>
+          const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+      };
+
+  double get _fontSize => switch (widget.size) {
+        TactileButtonSize.compact => 12.5,
+        TactileButtonSize.regular => 14,
+        TactileButtonSize.large => 15.5,
+      };
+
+  double get _iconSize => switch (widget.size) {
+        TactileButtonSize.compact => 14.5,
+        TactileButtonSize.regular => 16.5,
+        TactileButtonSize.large => 18,
+      };
+
+  double get _radius => widget.borderRadius ??
+      switch (widget.size) {
+        TactileButtonSize.compact => 8.5,
+        TactileButtonSize.regular => 10,
+        TactileButtonSize.large => 12,
+      };
+
+  void _handleTapDown(TapDownDetails _) {
+    if (!_enabled) return;
+    setState(() => _pressed = true);
+    if (Platform.isIOS) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _handleTapUp(TapUpDetails _) {
+    if (!_enabled) return;
+    setState(() => _pressed = false);
+  }
+
+  void _handleTapCancel() {
+    if (_pressed) setState(() => _pressed = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = widget.forceDark || AppleTokens.isDark(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final duration =
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 135);
+
+    if (widget.variant == TactileButtonVariant.text) {
+      return _buildTextButton(context, isDark, duration);
+    }
+
+    final palette = _resolvePalette(isDark);
+    final effectiveTop = _pressed ? palette.bottom : palette.top;
+    final effectiveBottom = _pressed ? palette.top : palette.bottom;
+    final double translateY = !_enabled
+        ? 0.0
+        : _pressed
+            ? 1.5
+            : (_hovered && widget.variant != TactileButtonVariant.ghost
+                ? -0.4
+                : 0.0);
+
+    final content = widget.child ??
+        Row(
+          mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (widget.leadingIcon != null) ...[
+              Icon(widget.leadingIcon, size: _iconSize, color: palette.fg),
+              if (widget.label != null) const SizedBox(width: 6),
+            ],
+            if (widget.label != null)
+              Flexible(
+                child: Text(
+                  widget.label!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: _fontSize,
+                    fontWeight: widget.variant == TactileButtonVariant.primary ||
+                            widget.variant == TactileButtonVariant.destructive
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: palette.fg,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            if (widget.trailingIcon != null) ...[
+              const SizedBox(width: 6),
+              AnimatedSlide(
+                duration: duration,
+                curve: Curves.easeOutCubic,
+                offset: _hovered ? const Offset(0.14, 0) : Offset.zero,
+                child: Icon(
+                  widget.trailingIcon,
+                  size: _iconSize,
+                  color: palette.fg,
+                ),
+              ),
+            ],
+          ],
+        );
+
+    return MouseRegion(
+      cursor: _enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (_enabled) setState(() => _hovered = true);
+      },
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _pressed = false;
+      }),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: _handleTapDown,
+        onTapUp: _handleTapUp,
+        onTapCancel: _handleTapCancel,
+        onTap: _enabled ? widget.onPressed : null,
+        child: AnimatedOpacity(
+          duration: duration,
+          opacity: _enabled ? 1.0 : 0.48,
+          child: AnimatedContainer(
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(0, translateY, 0),
+            width: widget.expand ? double.infinity : null,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(_radius),
+              gradient: palette.hasSurface
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [effectiveTop, effectiveBottom],
+                    )
+                  : null,
+              border: palette.border != null
+                  ? Border.all(color: palette.border!, width: 1.0)
+                  : null,
+              boxShadow: palette.shadows,
+            ),
+            child: CustomPaint(
+              foregroundPainter: palette.hasRim
+                  ? _TactileInnerRimPainter(
+                      radius: _radius,
+                      topRimColor: _pressed
+                          ? palette.pressedTopShadow
+                          : palette.topHighlight,
+                      bottomRimColor: _pressed
+                          ? palette.pressedBottomLight
+                          : palette.bottomShade,
+                    )
+                  : null,
+              child: Padding(
+                padding: _padding,
+                child: content,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 第 5 级：Text（中性灰带细下划线 + 悬停右移箭头反馈）
+  Widget _buildTextButton(
+    BuildContext context,
+    bool isDark,
+    Duration duration,
+  ) {
+    final baseFg = isDark
+        ? (_hovered ? const Color(0xFFFFFFFF) : const Color(0xB8EBEBF5))
+        : (_hovered ? const Color(0xFF111318) : const Color(0xFF525866));
+    final underlineColor = isDark
+        ? (_hovered ? const Color(0x99FFFFFF) : const Color(0x45EBEBF5))
+        : (_hovered ? const Color(0x99111318) : const Color(0x45525866));
+
+    return MouseRegion(
+      cursor: _enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (_enabled) setState(() => _hovered = true);
+      },
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _pressed = false;
+      }),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: _handleTapDown,
+        onTapUp: _handleTapUp,
+        onTapCancel: _handleTapCancel,
+        onTap: _enabled ? widget.onPressed : null,
+        child: AnimatedContainer(
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          transform: Matrix4.translationValues(0, _pressed ? 1.0 : 0.0, 0),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.leadingIcon != null) ...[
+                Icon(widget.leadingIcon, size: _iconSize - 1, color: baseFg),
+                const SizedBox(width: 5),
+              ],
+              if (widget.label != null)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: underlineColor, width: 1.0),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 1.5),
+                    child: Text(
+                      widget.label!,
+                      style: TextStyle(
+                        fontSize: _fontSize - 0.5,
+                        fontWeight: FontWeight.w500,
+                        color: baseFg,
+                      ),
+                    ),
+                  ),
+                ),
+              if (widget.trailingIcon != null) ...[
+                const SizedBox(width: 4),
+                AnimatedSlide(
+                  duration: duration,
+                  curve: Curves.easeOutCubic,
+                  offset: _hovered ? const Offset(0.22, 0) : Offset.zero,
+                  child: Icon(
+                    widget.trailingIcon,
+                    size: _iconSize - 1,
+                    color: baseFg,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  _TactilePalette _resolvePalette(bool isDark) {
+    final activeHighlight = widget.active;
+
+    switch (widget.variant) {
+      case TactileButtonVariant.primary:
+        if (isDark) {
+          // 深色下：精密高对比浅石板主键或深石板高光键
+          final top = _hovered
+              ? const Color(0xFF424754)
+              : const Color(0xFF363B46);
+          final bottom = _hovered
+              ? const Color(0xFF2B2F38)
+              : const Color(0xFF22262E);
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: CupertinoColors.white,
+            border: const Color(0xFF14161B),
+            topHighlight: const Color(0x3DFFFFFF),
+            bottomShade: const Color(0x55000000),
+            pressedTopShadow: const Color(0x66000000),
+            pressedBottomLight: const Color(0x1FFFFFFF),
+            shadows: _pressed
+                ? const [
+                    BoxShadow(
+                      color: Color(0x44000000),
+                      offset: Offset(0, 0.5),
+                      blurRadius: 1,
+                    ),
+                  ]
+                : [
+                    const BoxShadow(
+                      color: Color(0x55000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 1.5,
+                    ),
+                    BoxShadow(
+                      color: const Color(0x40000000),
+                      offset: Offset(0, _hovered ? 4.5 : 3),
+                      blurRadius: _hovered ? 10 : 7,
+                    ),
+                  ],
+          );
+        } else {
+          // 浅色下：经典深石板碳灰实体按键（顶部比底部浅 ~7%）
+          final top = _hovered
+              ? const Color(0xFF393F4A)
+              : const Color(0xFF2E333D);
+          final bottom = _hovered
+              ? const Color(0xFF242830)
+              : const Color(0xFF1B1E25);
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: CupertinoColors.white,
+            border: const Color(0xFF111318),
+            topHighlight: const Color(0x36FFFFFF),
+            bottomShade: const Color(0x59000000),
+            pressedTopShadow: const Color(0x73000000),
+            pressedBottomLight: const Color(0x24FFFFFF),
+            shadows: _pressed
+                ? const [
+                    BoxShadow(
+                      color: Color(0x33000000),
+                      offset: Offset(0, 0.5),
+                      blurRadius: 1,
+                    ),
+                  ]
+                : [
+                    const BoxShadow(
+                      color: Color(0x3D000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 1.5,
+                    ),
+                    BoxShadow(
+                      color: const Color(0x28000000),
+                      offset: Offset(0, _hovered ? 4.5 : 3),
+                      blurRadius: _hovered ? 10 : 6,
+                    ),
+                  ],
+          );
+        }
+
+      case TactileButtonVariant.secondary:
+        if (isDark) {
+          final top = activeHighlight
+              ? const Color(0xFF3B4150)
+              : (_hovered ? const Color(0xFF34373E) : const Color(0xFF2C2E34));
+          final bottom = activeHighlight
+              ? const Color(0xFF2B303C)
+              : (_hovered ? const Color(0xFF282A30) : const Color(0xFF222429));
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: CupertinoColors.white,
+            border: const Color(0xFF15171B),
+            topHighlight: const Color(0x28FFFFFF),
+            bottomShade: const Color(0x45000000),
+            pressedTopShadow: const Color(0x59000000),
+            pressedBottomLight: const Color(0x1AFFFFFF),
+            shadows: _pressed
+                ? const [
+                    BoxShadow(
+                      color: Color(0x33000000),
+                      offset: Offset(0, 0.5),
+                      blurRadius: 1,
+                    ),
+                  ]
+                : [
+                    const BoxShadow(
+                      color: Color(0x44000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 1.5,
+                    ),
+                    BoxShadow(
+                      color: const Color(0x2E000000),
+                      offset: Offset(0, _hovered ? 3.5 : 2),
+                      blurRadius: _hovered ? 8 : 5,
+                    ),
+                  ],
+          );
+        } else {
+          // 凸起的精致白按键：顶部纯白 -> 底部浅灰白 + 清晰 1px 中性灰边 + 双层投影
+          final top = _hovered
+              ? const Color(0xFFFFFFFF)
+              : const Color(0xFFFFFFFF);
+          final bottom = _hovered
+              ? const Color(0xFFF6F7F9)
+              : const Color(0xFFEFF1F5);
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: const Color(0xFF1D2129),
+            border: const Color(0xFFCFD4DE),
+            topHighlight: const Color(0xE6FFFFFF),
+            bottomShade: const Color(0x18000000),
+            pressedTopShadow: const Color(0x26000000),
+            pressedBottomLight: const Color(0xCCFFFFFF),
+            shadows: _pressed
+                ? const [
+                    BoxShadow(
+                      color: Color(0x18000000),
+                      offset: Offset(0, 0.5),
+                      blurRadius: 1,
+                    ),
+                  ]
+                : [
+                    const BoxShadow(
+                      color: Color(0x1A000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 1.5,
+                    ),
+                    BoxShadow(
+                      color: const Color(0x14000000),
+                      offset: Offset(0, _hovered ? 3.5 : 2),
+                      blurRadius: _hovered ? 8 : 5,
+                    ),
+                  ],
+          );
+        }
+
+      case TactileButtonVariant.tertiary:
+        if (isDark) {
+          final top = _hovered
+              ? const Color(0xFF2B2E35)
+              : const Color(0xFF24262C);
+          final bottom = _hovered
+              ? const Color(0xFF22242A)
+              : const Color(0xFF1D1F24);
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: const Color(0xFFE5E7EB),
+            border: const Color(0xFF353841),
+            topHighlight: const Color(0x1CFFFFFF),
+            bottomShade: const Color(0x38000000),
+            pressedTopShadow: const Color(0x4D000000),
+            pressedBottomLight: const Color(0x14FFFFFF),
+            shadows: _pressed
+                ? const []
+                : const [
+                    BoxShadow(
+                      color: Color(0x2E000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 2,
+                    ),
+                  ],
+          );
+        } else {
+          final top = _hovered
+              ? const Color(0xFFF1F3F7)
+              : const Color(0xFFEBEEF3);
+          final bottom = _hovered
+              ? const Color(0xFFE6E9F0)
+              : const Color(0xFFDFE3EC);
+          return _TactilePalette(
+            top: top,
+            bottom: bottom,
+            fg: const Color(0xFF282D37),
+            border: const Color(0xFFCBCFD9),
+            topHighlight: const Color(0xB3FFFFFF),
+            bottomShade: const Color(0x14000000),
+            pressedTopShadow: const Color(0x22000000),
+            pressedBottomLight: const Color(0x99FFFFFF),
+            shadows: _pressed
+                ? const []
+                : const [
+                    BoxShadow(
+                      color: Color(0x12000000),
+                      offset: Offset(0, 1),
+                      blurRadius: 1.5,
+                    ),
+                  ],
+          );
+        }
+
+      case TactileButtonVariant.ghost:
+        final showSurface = _hovered || _pressed || activeHighlight;
+        if (isDark) {
+          return _TactilePalette(
+            hasSurface: showSurface,
+            hasRim: _pressed || activeHighlight,
+            top: _pressed
+                ? const Color(0x33000000)
+                : (activeHighlight
+                    ? const Color(0x38FFFFFF)
+                    : const Color(0x22FFFFFF)),
+            bottom: _pressed
+                ? const Color(0x1F000000)
+                : (activeHighlight
+                    ? const Color(0x28FFFFFF)
+                    : const Color(0x18FFFFFF)),
+            fg: activeHighlight
+                ? AppleTokens.accentDark
+                : CupertinoColors.white,
+            border: _pressed
+                ? const Color(0x30FFFFFF)
+                : (activeHighlight ? const Color(0x38FFFFFF) : null),
+            topHighlight: const Color(0x18FFFFFF),
+            bottomShade: const Color(0x26000000),
+            pressedTopShadow: const Color(0x55000000),
+            pressedBottomLight: const Color(0x24FFFFFF),
+            shadows: const [],
+          );
+        } else {
+          return _TactilePalette(
+            hasSurface: showSurface,
+            hasRim: _pressed,
+            top: _pressed
+                ? const Color(0xFFE1E4EC)
+                : (activeHighlight
+                    ? const Color(0xFFE6E9F0)
+                    : const Color(0xFFECEEF4)),
+            bottom: _pressed
+                ? const Color(0xFFE9ECF2)
+                : (activeHighlight
+                    ? const Color(0xFFE6E9F0)
+                    : const Color(0xFFECEEF4)),
+            fg: const Color(0xFF1D2129),
+            border: _pressed ? const Color(0xFFC8CDD8) : null,
+            topHighlight: const Color(0x00FFFFFF),
+            bottomShade: const Color(0x00000000),
+            pressedTopShadow: const Color(0x26000000),
+            pressedBottomLight: const Color(0xB3FFFFFF),
+            shadows: const [],
+          );
+        }
+
+      case TactileButtonVariant.destructive:
+        final top = _hovered
+            ? const Color(0xFFE8453C)
+            : const Color(0xFFDE362D);
+        final bottom = _hovered
+            ? const Color(0xFFCA2A22)
+            : const Color(0xFFBF241C);
+        return _TactilePalette(
+          top: top,
+          bottom: bottom,
+          fg: CupertinoColors.white,
+          border: const Color(0xFF9E1A13),
+          topHighlight: const Color(0x3DFFFFFF),
+          bottomShade: const Color(0x4D000000),
+          pressedTopShadow: const Color(0x66000000),
+          pressedBottomLight: const Color(0x26FFFFFF),
+          shadows: _pressed
+              ? const [
+                  BoxShadow(
+                    color: Color(0x33000000),
+                    offset: Offset(0, 0.5),
+                    blurRadius: 1,
+                  ),
+                ]
+              : [
+                  const BoxShadow(
+                    color: Color(0x339E1A13),
+                    offset: Offset(0, 1),
+                    blurRadius: 1.5,
+                  ),
+                  BoxShadow(
+                    color: const Color(0x269E1A13),
+                    offset: Offset(0, _hovered ? 4 : 2.5),
+                    blurRadius: _hovered ? 9 : 6,
+                  ),
+                ],
+        );
+
+      case TactileButtonVariant.text:
+        return const _TactilePalette(
+          hasSurface: false,
+          hasRim: false,
+          top: Color(0x00000000),
+          bottom: Color(0x00000000),
+          fg: Color(0xFF525866),
+          border: null,
+          topHighlight: Color(0x00000000),
+          bottomShade: Color(0x00000000),
+          pressedTopShadow: Color(0x00000000),
+          pressedBottomLight: Color(0x00000000),
+          shadows: [],
+        );
+    }
+  }
+}
+
+class _TactilePalette {
+  const _TactilePalette({
+    required this.top,
+    required this.bottom,
+    required this.fg,
+    required this.border,
+    required this.topHighlight,
+    required this.bottomShade,
+    required this.pressedTopShadow,
+    required this.pressedBottomLight,
+    required this.shadows,
+    this.hasSurface = true,
+    this.hasRim = true,
+  });
+
+  final bool hasSurface;
+  final bool hasRim;
+  final Color top;
+  final Color bottom;
+  final Color fg;
+  final Color? border;
+  final Color topHighlight;
+  final Color bottomShade;
+  final Color pressedTopShadow;
+  final Color pressedBottomLight;
+  final List<BoxShadow> shadows;
+}
+
+/// 精确沿着内圆角绘制顶部内高光（按下转为内暗影）与底部厚度暗线（按下转为反光亮边）
+class _TactileInnerRimPainter extends CustomPainter {
+  const _TactileInnerRimPainter({
+    required this.radius,
+    required this.topRimColor,
+    required this.bottomRimColor,
+  });
+
+  final double radius;
+  final Color topRimColor;
+  final Color bottomRimColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 4 || size.height <= 4) return;
+    final innerR = (radius - 1.0).clamp(1.0, 999.0);
+    final rect = Rect.fromLTWH(1.0, 1.0, size.width - 2.0, size.height - 2.0);
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(innerR));
+
+    // 上半边高光 / 按压内阴影
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(0, 0, size.width, size.height * 0.52));
+    final topPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..color = topRimColor;
+    canvas.drawRRect(rrect, topPaint);
+    canvas.restore();
+
+    // 下半边厚度暗线 / 按压底部反光亮边
+    canvas.save();
+    canvas.clipRect(
+      Rect.fromLTWH(0, size.height * 0.48, size.width, size.height * 0.52),
+    );
+    final bottomPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..color = bottomRimColor;
+    canvas.drawRRect(rrect, bottomPaint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _TactileInnerRimPainter oldDelegate) {
+    return oldDelegate.radius != radius ||
+        oldDelegate.topRimColor != topRimColor ||
+        oldDelegate.bottomRimColor != bottomRimColor;
+  }
+}

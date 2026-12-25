@@ -8,6 +8,16 @@ import 'package:flutter/widgets.dart';
 class AppleTokens {
   AppleTokens._();
 
+  // 跨平台简体中文清晰字体族（根治 Windows 下日文回退与中文标点错位）
+  static const String windowsFontFamily = 'Microsoft YaHei UI';
+  static const List<String> cjkFontFallback = [
+    'Microsoft YaHei UI',
+    'Noto Sans SC',
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Segoe UI',
+  ];
+
   // Accent & Action colors (Computed >= 4.5:1 with white text)
   static const Color accentLight = Color(0xFF007AFF);
   static const Color accentDark = Color(0xFF0A84FF);

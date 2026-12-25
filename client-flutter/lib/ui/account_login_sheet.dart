@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 
 import '../services/account_discovery_service.dart';
 import '../theme/apple_tokens.dart';
+import 'tactile_button.dart';
 
 /// 遵循 apple-design-skill 的账号登录 / 注册弹窗
 /// - 默认纯本机/局域网同账号免服务器自动发现（只需填账号名+密码）
@@ -138,31 +139,18 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                   ),
 
                   const SizedBox(height: 12),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
+                  Align(
                     alignment: Alignment.centerLeft,
-                    onPressed: () => setState(
-                      () => _showAdvancedServer = !_showAdvancedServer,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _showAdvancedServer
-                              ? CupertinoIcons.chevron_down
-                              : CupertinoIcons.chevron_right,
-                          size: 14,
-                          color: AppleTokens.accentText(context),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '跨外网账号发现服务器（可选，默认纯本机局域网免服务器）',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppleTokens.accentText(context),
-                          ),
-                        ),
-                      ],
+                    child: TactileButton(
+                      variant: TactileButtonVariant.text,
+                      size: TactileButtonSize.compact,
+                      label: '跨外网账号发现服务器（可选，默认纯本机局域网免服务器）',
+                      trailingIcon: _showAdvancedServer
+                          ? CupertinoIcons.chevron_down
+                          : CupertinoIcons.chevron_right,
+                      onPressed: () => setState(
+                        () => _showAdvancedServer = !_showAdvancedServer,
+                      ),
                     ),
                   ),
 
@@ -206,10 +194,10 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                   ],
 
                   const SizedBox(height: 18),
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                    borderRadius: BorderRadius.circular(12),
-                    color: AppleTokens.accentFill(context),
+                  TactileButton(
+                    variant: TactileButtonVariant.primary,
+                    size: TactileButtonSize.large,
+                    expand: true,
                     onPressed: _submitting ? null : _submit,
                     child: _submitting
                         ? const CupertinoActivityIndicator(

@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import '../models/host_profile.dart';
 import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
+import 'tactile_button.dart';
 
 /// 阶段三核心浮层：屏幕比例自适应选择 + 自定义隐私屏保（内置壁纸 / 本地上传）+ 可选开机自启
 /// 严格遵循 apple-design-skill：外层 Regular Liquid Glass，内容区实心分组卡片
@@ -270,10 +271,10 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        CupertinoButton(
-                          padding: const EdgeInsets.symmetric(vertical: 11),
-                          borderRadius: BorderRadius.circular(10),
-                          color: AppleTokens.accentFill(context),
+                        TactileButton(
+                          variant: TactileButtonVariant.primary,
+                          size: TactileButtonSize.regular,
+                          expand: true,
                           onPressed: _uploading ? null : _pickAndUploadWallpaper,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -382,22 +383,13 @@ class _AspectChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      minimumSize: const Size(44, 36),
-      borderRadius: BorderRadius.circular(10),
-      color: selected
-          ? AppleTokens.accentFill(context)
-          : AppleTokens.bgCell(context),
+    return TactileButton(
+      label: label,
+      variant: selected
+          ? TactileButtonVariant.primary
+          : TactileButtonVariant.secondary,
+      size: TactileButtonSize.compact,
       onPressed: onTap,
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: selected ? CupertinoColors.white : AppleTokens.label(context),
-        ),
-      ),
     );
   }
 }

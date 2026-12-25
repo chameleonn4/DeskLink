@@ -8,6 +8,7 @@ import '../services/storage_service.dart';
 import '../theme/apple_tokens.dart';
 import 'account_login_sheet.dart';
 import 'remote_session_page.dart';
+import 'tactile_button.dart';
 
 enum _WorkspaceSection {
   deviceDetail,
@@ -305,12 +306,10 @@ class _HomePageState extends State<HomePage> {
                       Row(
                         children: [
                           if (existing != null) ...[
-                            CupertinoButton(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12,
-                              ),
-                              color: AppleTokens.redFill(ctx),
+                            TactileButton(
+                              variant: TactileButtonVariant.destructive,
+                              size: TactileButtonSize.regular,
+                              label: '删除',
                               onPressed: () async {
                                 final next = _manualHosts
                                     .where((h) => h.id != existing.id)
@@ -318,32 +317,30 @@ class _HomePageState extends State<HomePage> {
                                 await _saveManualHosts(next);
                                 if (ctx.mounted) Navigator.of(ctx).pop();
                               },
-                              child: const Text(
-                                '删除',
-                                style: TextStyle(
-                                  color: CupertinoColors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
                             ),
                             const SizedBox(width: 10),
                           ],
                           Expanded(
-                            child: CupertinoButton(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              color: AppleTokens.accentFill(ctx),
+                            child: TactileButton(
+                              variant: TactileButtonVariant.primary,
+                              size: TactileButtonSize.regular,
+                              expand: true,
+                              label: connectAfterSave ? '保存并连接' : '保存设备',
                               onPressed: () async {
                                 final saved = HostProfile(
                                   id: existing?.id ??
-                                      DateTime.now().millisecondsSinceEpoch.toString(),
+                                      DateTime.now()
+                                          .millisecondsSinceEpoch
+                                          .toString(),
                                   name: nameCtrl.text.trim().isEmpty
                                       ? 'Windows 台式机'
                                       : nameCtrl.text.trim(),
                                   mode: mode,
                                   serverUrl: urlCtrl.text.trim(),
-                                  targetDeviceId: deviceIdCtrl.text.trim().isEmpty
-                                      ? 'desktop-main'
-                                      : deviceIdCtrl.text.trim(),
+                                  targetDeviceId:
+                                      deviceIdCtrl.text.trim().isEmpty
+                                          ? 'desktop-main'
+                                          : deviceIdCtrl.text.trim(),
                                   accessCode: codeCtrl.text.trim(),
                                   note: noteCtrl.text.trim(),
                                   qualityPreset: quality,
@@ -362,13 +359,6 @@ class _HomePageState extends State<HomePage> {
                                   _connectManualHost(saved);
                                 }
                               },
-                              child: Text(
-                                connectAfterSave ? '保存并连接' : '保存设备',
-                                style: const TextStyle(
-                                  color: CupertinoColors.white,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
                             ),
                           ),
                         ],
@@ -692,92 +682,87 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ),
                           Center(
-                            child: CupertinoButton(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 28,
-                                vertical: 14,
-                              ),
-                              borderRadius: BorderRadius.circular(999),
-                              color: canConnect
-                                  ? AppleTokens.accentFill(context)
-                                  : const Color(0x66000000),
+                            child: TactileButton(
+                              variant: canConnect
+                                  ? TactileButtonVariant.primary
+                                  : TactileButtonVariant.secondary,
+                              size: TactileButtonSize.large,
+                              borderRadius: 999,
+                              forceDark: true,
+                              label: canConnect ? '进入桌面' : '设备未上线',
+                              trailingIcon: canConnect
+                                  ? CupertinoIcons.arrow_right
+                                  : null,
                               onPressed: canConnect
                                   ? () => _connectAccountDevice(device)
                                   : null,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    canConnect ? '进入桌面' : '设备未上线',
-                                    style: const TextStyle(
-                                      color: CupertinoColors.white,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  if (canConnect) ...[
-                                    const SizedBox(width: 8),
-                                    const Icon(
-                                      CupertinoIcons.arrow_right,
-                                      size: 18,
-                                      color: CupertinoColors.white,
-                                    ),
-                                  ],
-                                ],
-                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
 
-                    // 卡片底部 4 项高频快捷操作栏
+                    // 卡片底部 4 项拟物快捷操作栏（Secondary 实体按键）
                     Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 10,
-                      ),
+                      padding: const EdgeInsets.all(12),
                       child: Row(
                         children: [
                           Expanded(
-                            child: _QuickActionTile(
-                              icon: CupertinoIcons.folder,
+                            child: TactileButton(
+                              variant: TactileButtonVariant.secondary,
+                              size: TactileButtonSize.compact,
+                              expand: true,
+                              leadingIcon: CupertinoIcons.folder,
                               label: '文件传输',
-                              enabled: canConnect,
-                              onTap: () => _connectAccountDevice(
-                                device,
-                                openFiles: true,
-                              ),
+                              onPressed: canConnect
+                                  ? () => _connectAccountDevice(
+                                        device,
+                                        openFiles: true,
+                                      )
+                                  : null,
                             ),
                           ),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: _QuickActionTile(
-                              icon: CupertinoIcons.eye,
+                            child: TactileButton(
+                              variant: TactileButtonVariant.secondary,
+                              size: TactileButtonSize.compact,
+                              expand: true,
+                              leadingIcon: CupertinoIcons.eye,
                               label: '观看模式',
-                              enabled: canConnect,
-                              onTap: () => _connectAccountDevice(
-                                device,
-                                viewOnly: true,
-                              ),
+                              onPressed: canConnect
+                                  ? () => _connectAccountDevice(
+                                        device,
+                                        viewOnly: true,
+                                      )
+                                  : null,
                             ),
                           ),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: _QuickActionTile(
-                              icon: CupertinoIcons.shield,
+                            child: TactileButton(
+                              variant: TactileButtonVariant.secondary,
+                              size: TactileButtonSize.compact,
+                              expand: true,
+                              leadingIcon: CupertinoIcons.shield,
                               label: '隐私屏保',
-                              enabled: canConnect,
-                              onTap: () => _connectAccountDevice(
-                                device,
-                                openPrivacy: true,
-                              ),
+                              onPressed: canConnect
+                                  ? () => _connectAccountDevice(
+                                        device,
+                                        openPrivacy: true,
+                                      )
+                                  : null,
                             ),
                           ),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: _QuickActionTile(
-                              icon: CupertinoIcons.slider_horizontal_3,
+                            child: TactileButton(
+                              variant: TactileButtonVariant.tertiary,
+                              size: TactileButtonSize.compact,
+                              expand: true,
+                              leadingIcon: CupertinoIcons.slider_horizontal_3,
                               label: '偏好设置',
-                              enabled: true,
-                              onTap: () => setState(
+                              onPressed: () => setState(
                                 () => _section = _WorkspaceSection.settings,
                               ),
                             ),
@@ -820,26 +805,15 @@ class _HomePageState extends State<HomePage> {
                       color: AppleTokens.label(context),
                     ),
                   ),
-                  CupertinoButton(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    borderRadius: BorderRadius.circular(10),
-                    color: loggedIn
-                        ? AppleTokens.fill2(context)
-                        : AppleTokens.accentFill(context),
+                  TactileButton(
+                    variant: loggedIn
+                        ? TactileButtonVariant.secondary
+                        : TactileButtonVariant.primary,
+                    size: TactileButtonSize.regular,
+                    label: loggedIn
+                        ? '切换账号 (${_accountService.session!.username})'
+                        : '登录账号开启自动发现',
                     onPressed: _openAccountLogin,
-                    child: Text(
-                      loggedIn
-                          ? '切换账号 (${_accountService.session!.username})'
-                          : '登录账号开启自动发现',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: loggedIn
-                            ? AppleTokens.label(context)
-                            : CupertinoColors.white,
-                      ),
-                    ),
                   ),
                 ],
               ),
@@ -1064,20 +1038,12 @@ class _HomePageState extends State<HomePage> {
                       color: AppleTokens.label(context),
                     ),
                   ),
-                  CupertinoButton(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    borderRadius: BorderRadius.circular(10),
-                    color: AppleTokens.fill2(context),
+                  TactileButton(
+                    variant: TactileButtonVariant.secondary,
+                    size: TactileButtonSize.compact,
+                    leadingIcon: CupertinoIcons.plus,
+                    label: '添加手动主机',
                     onPressed: () => _openHostEditor(),
-                    child: Text(
-                      '+ 添加手动主机',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppleTokens.accentText(context),
-                      ),
-                    ),
                   ),
                 ],
               ),
@@ -1218,24 +1184,16 @@ class _HomePageState extends State<HomePage> {
             CupertinoListTile(
               title: const Text('默认屏幕比例'),
               subtitle: Text(_prefs.defaultAspectMode.label),
-              trailing: CupertinoButton(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                color: AppleTokens.fill2(context),
+              trailing: TactileButton(
+                variant: TactileButtonVariant.tertiary,
+                size: TactileButtonSize.compact,
+                label: _prefs.defaultAspectMode.shortLabel,
                 onPressed: () {
                   final all = DisplayAspectMode.values;
                   final next = all[(all.indexOf(_prefs.defaultAspectMode) + 1) %
                       all.length];
                   _updatePrefs(_prefs.copyWith(defaultAspectMode: next));
                 },
-                child: Text(
-                  _prefs.defaultAspectMode.shortLabel,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppleTokens.accentText(context),
-                  ),
-                ),
               ),
             ),
             CupertinoListTile(
@@ -1411,10 +1369,13 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      borderRadius: BorderRadius.circular(11),
-      color: selected ? AppleTokens.accentFill(context) : null,
+    return TactileButton(
+      variant: selected
+          ? TactileButtonVariant.primary
+          : TactileButtonVariant.ghost,
+      size: TactileButtonSize.compact,
+      expand: true,
+      borderRadius: 10,
       onPressed: onTap,
       child: Row(
         children: [
@@ -1431,10 +1392,10 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
           const SizedBox(width: 8),
           Icon(
             CupertinoIcons.desktopcomputer,
-            size: 17,
+            size: 16,
             color: selected
                 ? CupertinoColors.white
-                : AppleTokens.accentText(context),
+                : AppleTokens.label(context),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1443,8 +1404,8 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected
                     ? CupertinoColors.white
                     : AppleTokens.label(context),
@@ -1457,7 +1418,7 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
               style: TextStyle(
                 fontSize: 11,
                 color: selected
-                    ? CupertinoColors.white.withValues(alpha: 0.85)
+                    ? CupertinoColors.white.withValues(alpha: 0.8)
                     : AppleTokens.label2(context),
               ),
             ),
@@ -1561,51 +1522,6 @@ class _AllDeviceRow extends StatelessWidget {
   }
 }
 
-class _QuickActionTile extends StatelessWidget {
-  const _QuickActionTile({
-    required this.icon,
-    required this.label,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-      onPressed: enabled ? onTap : null,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            icon,
-            size: 17,
-            color: enabled
-                ? AppleTokens.label(context)
-                : AppleTokens.label2(context),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: enabled
-                  ? AppleTokens.label(context)
-                  : AppleTokens.label2(context),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _SidebarNavRow extends StatelessWidget {
   const _SidebarNavRow({
     required this.icon,
@@ -1623,21 +1539,24 @@ class _SidebarNavRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      borderRadius: BorderRadius.circular(11),
-      color: selected ? AppleTokens.fill2(context) : null,
+    return TactileButton(
+      variant: selected
+          ? TactileButtonVariant.secondary
+          : TactileButtonVariant.ghost,
+      size: TactileButtonSize.compact,
+      expand: true,
+      borderRadius: 10,
       onPressed: onTap,
       child: Row(
         children: [
-          Icon(icon, size: 17, color: AppleTokens.label(context)),
+          Icon(icon, size: 16, color: AppleTokens.label(context)),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 14,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: AppleTokens.label(context),
               ),
             ),
@@ -1693,7 +1612,7 @@ class _CompactHostCard extends StatelessWidget {
                     Text(
                       host.name,
                       style: TextStyle(
-                        fontSize: 17,
+                        fontSize: 16,
                         fontWeight: FontWeight.w600,
                         color: AppleTokens.label(context),
                       ),
@@ -1710,34 +1629,22 @@ class _CompactHostCard extends StatelessWidget {
                   ],
                 ),
               ),
-              CupertinoButton(
-                padding: const EdgeInsets.all(8),
-                minimumSize: const Size(44, 44),
+              TactileButton(
+                variant: TactileButtonVariant.ghost,
+                size: TactileButtonSize.compact,
+                leadingIcon: CupertinoIcons.ellipsis_circle,
                 onPressed: onEdit,
-                child: Icon(
-                  CupertinoIcons.ellipsis_circle,
-                  color: AppleTokens.label2(context),
-                ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: CupertinoButton(
-              padding: const EdgeInsets.symmetric(vertical: 11),
-              borderRadius: BorderRadius.circular(10),
-              color: AppleTokens.accentFill(context),
-              onPressed: onConnect,
-              child: const Text(
-                '连接桌面',
-                style: TextStyle(
-                  color: CupertinoColors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+          TactileButton(
+            variant: TactileButtonVariant.primary,
+            size: TactileButtonSize.regular,
+            expand: true,
+            label: '连接桌面',
+            trailingIcon: CupertinoIcons.arrow_right,
+            onPressed: onConnect,
           ),
         ],
       ),

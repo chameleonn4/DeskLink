@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import '../models/host_profile.dart';
 import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
+import 'tactile_button.dart';
 
 /// 严格遵循 Apple HIG 与 Liquid Glass 双层规范的跨设备文件传输浮层
 /// - 外层 Sheet：Regular Liquid Glass
@@ -97,34 +98,12 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                         ],
                       ),
                     ),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      minimumSize: const Size(44, 36),
-                      borderRadius: BorderRadius.circular(10),
-                      color: AppleTokens.accentFill(context),
+                    TactileButton(
+                      variant: TactileButtonVariant.primary,
+                      size: TactileButtonSize.compact,
+                      leadingIcon: CupertinoIcons.arrow_up_doc,
+                      label: '上传文件',
                       onPressed: _pickAndUpload,
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            CupertinoIcons.arrow_up_doc,
-                            size: 16,
-                            color: CupertinoColors.white,
-                          ),
-                          SizedBox(width: 6),
-                          Text(
-                            '上传文件',
-                            style: TextStyle(
-                              color: CupertinoColors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                     const SizedBox(width: 8),
                     CupertinoButton(
@@ -145,57 +124,29 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                 // 路径导航操作栏
                 Row(
                   children: [
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      minimumSize: const Size(44, 34),
-                      color: AppleTokens.fill2(context),
+                    TactileButton(
+                      variant: TactileButtonVariant.secondary,
+                      size: TactileButtonSize.compact,
+                      leadingIcon: CupertinoIcons.chevron_left,
+                      label: '上一级',
                       onPressed: ctrl.currentRemotePath.isEmpty
                           ? null
                           : () => ctrl.listRemoteDirectory(ctrl.parentRemotePath),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            CupertinoIcons.chevron_left,
-                            size: 15,
-                            color: AppleTokens.label(context),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '上一级',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: AppleTokens.label(context),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                     const SizedBox(width: 8),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      minimumSize: const Size(44, 34),
-                      color: AppleTokens.fill2(context),
+                    TactileButton(
+                      variant: TactileButtonVariant.tertiary,
+                      size: TactileButtonSize.compact,
+                      label: '所有磁盘',
                       onPressed: () => ctrl.listRemoteDirectory(''),
-                      child: Text(
-                        '所有磁盘',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppleTokens.label(context),
-                        ),
-                      ),
                     ),
                     const Spacer(),
-                    CupertinoButton(
-                      padding: const EdgeInsets.all(6),
-                      minimumSize: const Size(36, 36),
+                    TactileButton(
+                      variant: TactileButtonVariant.ghost,
+                      size: TactileButtonSize.compact,
+                      leadingIcon: CupertinoIcons.refresh,
                       onPressed: () =>
                           ctrl.listRemoteDirectory(ctrl.currentRemotePath),
-                      child: Icon(
-                        CupertinoIcons.refresh,
-                        size: 18,
-                        color: AppleTokens.accentText(context),
-                      ),
                     ),
                   ],
                 ),

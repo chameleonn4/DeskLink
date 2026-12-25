@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +6,7 @@ import 'package:desklink_client/main.dart';
 import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
 import 'package:desklink_client/services/key_mapper.dart';
+import 'package:desklink_client/ui/tactile_button.dart';
 
 void main() {
   test('默认画质预设应满足至少 2K 120Hz 规格', () {
@@ -68,6 +70,30 @@ void main() {
     expect(s1.accountTag, s2.accountTag);
     expect(s1.accountTag.length, 16);
     expect(s1.accountSecretHash, s2.accountSecretHash);
+  });
+
+  testWidgets('五层级拟物触感按钮均能正常渲染并响应点击', (WidgetTester tester) async {
+    var tapped = 0;
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Column(
+            children: [
+              for (final v in TactileButtonVariant.values)
+                TactileButton(
+                  variant: v,
+                  label: v.name,
+                  onPressed: () => tapped++,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('primary'));
+    await tester.tap(find.text('ghost'));
+    await tester.tap(find.text('text'));
+    expect(tapped, 3);
   });
 
   testWidgets('DeskLinkApp 正常渲染账号与全部设备首页', (WidgetTester tester) async {

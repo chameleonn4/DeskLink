@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
   cupertino_ui: ^1.1.8
   cupertino_icons: ^1.0.9
   flutter_webrtc: ^1.8.0
