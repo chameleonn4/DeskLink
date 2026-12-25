@@ -19,6 +19,68 @@ class _LanBeaconRecord {
   final DateTime seenAt;
 }
 
+/// 本机 Tailscale 实时运行状态快照（通过 `tailscale status --json` 自动发现免填 IP）
+class TailscaleStatusSnapshot {
+  const TailscaleStatusSnapshot({
+    this.installed = false,
+    this.loggedIn = false,
+    this.backendState = '',
+    this.selfIp = '',
+    this.onlinePeerIps = const [],
+  });
+
+  final bool installed;
+  final bool loggedIn;
+  final String backendState;
+  final String selfIp;
+  final List<String> onlinePeerIps;
+
+  static TailscaleStatusSnapshot parseJson(String rawJson) {
+    try {
+      final map = jsonDecode(rawJson) as Map<String, dynamic>;
+      final state = (map['BackendState'] as String? ?? '').trim();
+      final loggedIn = state == 'Running';
+
+      String selfIp = '';
+      final selfMap = map['Self'] as Map<String, dynamic>?;
+      final selfIps = (selfMap?['TailscaleIPs'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString().trim())
+          .where((ip) => ip.isNotEmpty && !ip.contains(':'))
+          .toList();
+      if (selfIps.isNotEmpty) {
+        selfIp = selfIps.first;
+      }
+
+      final peers = <String>[];
+      final peerMap = map['Peer'] as Map<String, dynamic>?;
+      if (peerMap != null) {
+        for (final entry in peerMap.values) {
+          if (entry is! Map<String, dynamic>) continue;
+          final online = entry['Online'] as bool? ?? false;
+          if (!online) continue;
+          final ips = (entry['TailscaleIPs'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString().trim())
+              .where((ip) => ip.isNotEmpty && !ip.contains(':'))
+              .toList();
+          if (ips.isNotEmpty && !peers.contains(ips.first)) {
+            peers.add(ips.first);
+          }
+        }
+      }
+
+      return TailscaleStatusSnapshot(
+        installed: true,
+        loggedIn: loggedIn,
+        backendState: state,
+        selfIp: selfIp,
+        onlinePeerIps: peers,
+      );
+    } catch (_) {
+      return const TailscaleStatusSnapshot(installed: true);
+    }
+  }
+}
+
 /// DeskLink 账号会话与双引擎设备自动发现中心
 /// 1) 局域网 UDP 19822 零服务器自动发现（同账号自动匹配，免填 IP）
 /// 2) 自建账号信令中心 WebSocket 实时设备目录（跨外网同账号实时上线/离线同步）
@@ -54,6 +116,8 @@ class AccountDiscoveryService extends ChangeNotifier {
   List<String> get savedMeshPeers => List.unmodifiable(_savedMeshPeers);
   List<String> _localMeshIps = [];
   List<String> get localMeshIps => List.unmodifiable(_localMeshIps);
+  TailscaleStatusSnapshot _tailscaleStatus = const TailscaleStatusSnapshot();
+  TailscaleStatusSnapshot get tailscaleStatus => _tailscaleStatus;
   List<AccountDevice> _cloudDevices = const [];
 
   RawDatagramSocket? _udpSocket;
@@ -819,7 +883,78 @@ class AccountDiscoveryService extends ChangeNotifier {
 
   Future<void> refreshLocalMeshIps() async {
     _localMeshIps = await _detectLocalMeshIps();
+    _tailscaleStatus = await _queryTailscaleStatus();
+    if (_tailscaleStatus.selfIp.isNotEmpty &&
+        !_localMeshIps.contains(_tailscaleStatus.selfIp)) {
+      _localMeshIps = [_tailscaleStatus.selfIp, ..._localMeshIps];
+    }
     _safeNotify();
+    await probeSavedMeshPeers();
+  }
+
+  String? _locateTailscaleCli() {
+    if (Platform.isWindows) {
+      final pf = Platform.environment['ProgramFiles'] ?? r'C:\Program Files';
+      final candidates = [
+        '$pf\\Tailscale\\tailscale.exe',
+        '$pf\\Tailscale IPN\\tailscale.exe',
+      ];
+      for (final p in candidates) {
+        if (File(p).existsSync()) return p;
+      }
+      return null;
+    }
+    if (Platform.isMacOS) {
+      const candidates = [
+        '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+        '/opt/homebrew/bin/tailscale',
+        '/usr/local/bin/tailscale',
+      ];
+      for (final p in candidates) {
+        if (File(p).existsSync()) return p;
+      }
+    }
+    return null;
+  }
+
+  /// 一键拉起 Tailscale 图形客户端（方便用户直接点击 GitHub 授权登录）
+  Future<bool> launchTailscaleGui() async {
+    if (!Platform.isWindows) return false;
+    final pf = Platform.environment['ProgramFiles'] ?? r'C:\Program Files';
+    final candidates = [
+      '$pf\\Tailscale\\tailscale-ipn.exe',
+      '$pf\\Tailscale IPN\\tailscale-ipn.exe',
+    ];
+    for (final p in candidates) {
+      if (File(p).existsSync()) {
+        try {
+          await Process.start(p, const [], mode: ProcessStartMode.detached);
+          return true;
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
+  Future<TailscaleStatusSnapshot> _queryTailscaleStatus() async {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const TailscaleStatusSnapshot();
+    }
+    final cli = _locateTailscaleCli();
+    if (cli == null) {
+      return const TailscaleStatusSnapshot(installed: false);
+    }
+    try {
+      final res = await Process.run(cli, const ['status', '--json'])
+          .timeout(const Duration(seconds: 2));
+      final out = res.stdout.toString().trim();
+      if (out.isEmpty) {
+        return const TailscaleStatusSnapshot(installed: true);
+      }
+      return TailscaleStatusSnapshot.parseJson(out);
+    } catch (_) {
+      return const TailscaleStatusSnapshot(installed: true);
+    }
   }
 
   String? meshPeerOnlineName(String endpoint) => _meshEndpointToDeviceName[endpoint];
@@ -875,17 +1010,32 @@ class AccountDiscoveryService extends ChangeNotifier {
         Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
     }
-    if (_savedMeshPeers.isEmpty) {
-      if (_meshDevices.isNotEmpty) {
-        _meshDevices.clear();
-        _meshEndpointToDeviceName.clear();
-        _safeNotify();
-      }
-      return;
-    }
     _probingMesh = true;
     try {
-      final endpoints = List<String>.from(_savedMeshPeers);
+      // 自动查询本机 Tailscale 在线节点列表，实现免填 100.x.x.x IP 自动发现同账号电脑
+      final tsStatus = await _queryTailscaleStatus();
+      _tailscaleStatus = tsStatus;
+      if (tsStatus.selfIp.isNotEmpty &&
+          !_localMeshIps.contains(tsStatus.selfIp)) {
+        _localMeshIps = [tsStatus.selfIp, ..._localMeshIps];
+      }
+
+      final endpointSet = <String>{..._savedMeshPeers};
+      for (final peerIp in tsStatus.onlinePeerIps) {
+        final ep = normalizeMeshEndpoint(peerIp);
+        if (ep.isNotEmpty) endpointSet.add(ep);
+      }
+
+      if (endpointSet.isEmpty) {
+        if (_meshDevices.isNotEmpty) {
+          _meshDevices.clear();
+          _meshEndpointToDeviceName.clear();
+          _safeNotify();
+        }
+        return;
+      }
+
+      final endpoints = endpointSet.toList();
       final found = <String, _LanBeaconRecord>{};
       final epNames = <String, String>{};
       await Future.wait(endpoints.map((ep) async {

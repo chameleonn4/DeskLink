@@ -297,4 +297,30 @@ void main() {
     expect(find.text('隐私屏保'), findsOneWidget);
     expect(find.text('登录 / 注册账号'), findsNothing);
   });
+
+  test('TailscaleStatusSnapshot 自动解析 tailscale status --json 实现免填 IP 发现', () {
+    const sample = '''
+    {
+      "BackendState": "Running",
+      "Self": { "TailscaleIPs": ["100.80.10.2", "fd7a:115c:a1e0::1"] },
+      "Peer": {
+        "node-desktop": {
+          "HostName": "CHINAMI-436NCAU",
+          "TailscaleIPs": ["100.80.10.1", "fd7a:115c:a1e0::2"],
+          "Online": true
+        },
+        "node-offline": {
+          "HostName": "old-pc",
+          "TailscaleIPs": ["100.80.10.9"],
+          "Online": false
+        }
+      }
+    }
+    ''';
+    final snap = TailscaleStatusSnapshot.parseJson(sample);
+    expect(snap.installed, isTrue);
+    expect(snap.loggedIn, isTrue);
+    expect(snap.selfIp, '100.80.10.2');
+    expect(snap.onlinePeerIps, ['100.80.10.1']);
+  });
 }

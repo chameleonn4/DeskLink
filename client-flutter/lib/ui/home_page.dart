@@ -447,15 +447,45 @@ class _HomePageState extends State<HomePage> {
                                 ],
                               ),
                               const SizedBox(height: 6),
-                              if (localMeshIps.isEmpty)
+                              if (_accountService.tailscaleStatus.installed &&
+                                  !_accountService.tailscaleStatus.loggedIn) ...[
                                 Text(
-                                  '尚未检测到 Tailscale / EasyTier 虚拟网卡。安装并登录你的组网账号后，这里会自动显示本机 100.x.x.x 组网 IP。',
+                                  '已检测到 Tailscale，但尚未登录账号。点击下方按钮用 GitHub 一键授权登录一次后，DeskLink 会自动发现你名下所有在线电脑，无需手动填 IP。',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: subColor,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TactileButton(
+                                  variant: TactileButtonVariant.primary,
+                                  size: TactileButtonSize.compact,
+                                  label: '打开 Tailscale 一键登录',
+                                  onPressed: () async {
+                                    await _accountService.launchTailscaleGui();
+                                  },
+                                ),
+                              ] else if (localMeshIps.isEmpty)
+                                Text(
+                                  '尚未检测到 Tailscale 虚拟网卡。运行 DeskLink 安装向导勾选自动安装 Tailscale 并登录同一账号后，这里会自动识别并免填 IP 发现你的所有电脑。',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     color: subColor,
                                   ),
                                 )
-                              else
+                              else ...[
+                                if (_accountService.tailscaleStatus.loggedIn)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 4),
+                                    child: Text(
+                                      'Tailscale 自动发现已激活（已扫到 ${_accountService.tailscaleStatus.onlinePeerIps.length} 台同网在线节点，免填 IP）',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: AppleTokens.green(ctx),
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
                                 for (final ip in localMeshIps)
                                   Padding(
                                     padding: const EdgeInsets.only(top: 4),
@@ -499,6 +529,7 @@ class _HomePageState extends State<HomePage> {
                                       ],
                                     ),
                                   ),
+                              ],
                             ],
                           ),
                         ),
