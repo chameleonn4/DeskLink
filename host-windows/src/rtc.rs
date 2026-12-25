@@ -54,6 +54,8 @@ pub struct RtcSession {
     file_manager: Arc<FileTransferManager>,
     aspect_manager: Arc<Mutex<DisplayAspectManager>>,
     privacy: Arc<PrivacyShieldManager>,
+    remote_desc_set: AtomicBool,
+    pending_ice_candidates: Mutex<Vec<RTCIceCandidateInit>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,6 +221,8 @@ impl RtcSession {
             file_manager: Arc::new(FileTransferManager::new()),
             aspect_manager: Arc::new(Mutex::new(DisplayAspectManager::new())),
             privacy: Arc::new(PrivacyShieldManager::new(wallpaper_path)),
+            remote_desc_set: AtomicBool::new(false),
+            pending_ice_candidates: Mutex::new(Vec::new()),
         });
 
         let sid_for_ice = session_id.clone();
@@ -309,6 +313,18 @@ impl RtcSession {
     pub async fn handle_offer(&self, sdp: String) -> Result<String> {
         let offer = RTCSessionDescription::offer(sdp)?;
         self.peer_connection.set_remote_description(offer).await?;
+        self.remote_desc_set.store(true, Ordering::SeqCst);
+
+        // 刷入在 set_remote_description 完成前早到的所有 ICE 候选，彻底消除首连竞态
+        let queued: Vec<RTCIceCandidateInit> = {
+            let mut guard = self.pending_ice_candidates.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        for cand in queued {
+            if let Err(e) = self.peer_connection.add_ice_candidate(cand).await {
+                warn!("刷入缓存 ICE 候选失败: {e}");
+            }
+        }
 
         let answer = self.peer_connection.create_answer(None).await?;
         self.peer_connection
@@ -335,14 +351,19 @@ impl RtcSession {
             .and_then(|v| v.as_u64())
             .map(|n| n as u16);
 
-        self.peer_connection
-            .add_ice_candidate(RTCIceCandidateInit {
-                candidate,
-                sdp_mid,
-                sdp_mline_index,
-                username_fragment: None,
-            })
-            .await?;
+        let init = RTCIceCandidateInit {
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+            username_fragment: None,
+        };
+
+        if !self.remote_desc_set.load(Ordering::SeqCst) {
+            self.pending_ice_candidates.lock().await.push(init);
+            return Ok(());
+        }
+
+        self.peer_connection.add_ice_candidate(init).await?;
         Ok(())
     }
 

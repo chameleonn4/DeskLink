@@ -485,13 +485,12 @@ class AccountDiscoveryService extends ChangeNotifier {
   }
 
   Future<bool> _isLocalHostPortListening() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return false;
     try {
-      final socket = await Zone.root.run(
-        () => Socket.connect(
-          InternetAddress.loopbackIPv4,
-          19820,
-          timeout: const Duration(milliseconds: 250),
-        ),
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        19820,
+        timeout: const Duration(milliseconds: 250),
       );
       socket.destroy();
       return true;

@@ -126,13 +126,37 @@ class RemoteSessionController extends ChangeNotifier {
   bool _rendererReady = false;
   bool get rendererReady => _rendererReady;
 
+  bool _remoteDescriptionSet = false;
+  final List<RTCIceCandidate> _pendingRemoteCandidates = [];
+
   bool _disposed = false;
   int _lastMouseMoveSentMs = 0;
 
+  Future<void> _cleanupConnectionOnly() async {
+    _remoteDescriptionSet = false;
+    _pendingRemoteCandidates.clear();
+    _clipboardTimer?.cancel();
+    await _wsSub?.cancel();
+    _wsSub = null;
+    await _ws?.sink.close();
+    _ws = null;
+    await _inputFastDc?.close();
+    _inputFastDc = null;
+    await _controlDc?.close();
+    _controlDc = null;
+    await _fileDc?.close();
+    _fileDc = null;
+    await _pc?.close();
+    _pc = null;
+  }
+
   Future<void> connect() async {
+    await _cleanupConnectionOnly();
     _qualityPreset = profile.qualityPreset;
-    await remoteRenderer.initialize();
-    _rendererReady = true;
+    if (!_rendererReady) {
+      await remoteRenderer.initialize();
+      _rendererReady = true;
+    }
     _setPhase(SessionPhase.connectingSignaling, '正在连接信令服务...');
 
     try {
@@ -272,12 +296,14 @@ class RemoteSessionController extends ChangeNotifier {
     }
     _setPhase(SessionPhase.negotiatingWebRtc, '正在建立端到端加密音视频通道...');
 
-    final iceRaw = (msg['iceServers'] as List<dynamic>?) ??
-        const [
-          {
-            'urls': ['stun:stun.l.google.com:19302']
-          }
-        ];
+    final List<dynamic> iceRaw = profile.mode == ConnectionMode.direct
+        ? const <dynamic>[]
+        : ((msg['iceServers'] as List<dynamic>?) ??
+            const [
+              {
+                'urls': ['stun:stun.l.google.com:19302']
+              }
+            ]);
 
     final configuration = <String, dynamic>{
       'iceServers': iceRaw,
@@ -389,18 +415,41 @@ class RemoteSessionController extends ChangeNotifier {
     final sdp = msg['sdp'] as String?;
     if (sdp == null || _pc == null) return;
     await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+    _remoteDescriptionSet = true;
+
+    // 按序刷入在 setRemoteDescription 完成前早到的所有 ICE 候选
+    final queued = List<RTCIceCandidate>.from(_pendingRemoteCandidates);
+    _pendingRemoteCandidates.clear();
+    for (final c in queued) {
+      try {
+        await _pc?.addCandidate(c);
+      } catch (_) {
+        // ignore individual stale candidate
+      }
+    }
   }
 
   Future<void> _handleRemoteIceCandidate(Map<String, dynamic> msg) async {
     final cand = msg['candidate'] as Map<String, dynamic>?;
     if (cand == null || _pc == null) return;
-    await _pc!.addCandidate(
-      RTCIceCandidate(
-        cand['candidate'] as String? ?? '',
-        cand['sdpMid'] as String?,
-        (cand['sdpMLineIndex'] as num?)?.toInt(),
-      ),
+    final candidateStr = cand['candidate'] as String? ?? '';
+    if (candidateStr.isEmpty) return;
+
+    final rtcCand = RTCIceCandidate(
+      candidateStr,
+      cand['sdpMid'] as String?,
+      (cand['sdpMLineIndex'] as num?)?.toInt(),
     );
+
+    if (!_remoteDescriptionSet) {
+      _pendingRemoteCandidates.add(rtcCand);
+      return;
+    }
+    try {
+      await _pc!.addCandidate(rtcCand);
+    } catch (_) {
+      // ignore
+    }
   }
 
   Future<void> _onControlMessage(String text) async {
