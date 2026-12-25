@@ -26,6 +26,7 @@ class _LanBeaconRecord {
 class AccountDiscoveryService extends ChangeNotifier {
   static const _accountKey = 'desklink_account_session_v1';
   static const _localRegistryKey = 'desklink_local_accounts_v1';
+  static const _localHostWantedKey = 'desklink_local_host_wanted_v1';
   static const int lanDiscoveryPort = 19822;
 
   final DeviceIdentityService _identityService = DeviceIdentityService();
@@ -58,6 +59,9 @@ class AccountDiscoveryService extends ChangeNotifier {
   bool _localHostRunning = false;
   bool get localHostRunning => _localHostRunning;
 
+  bool _localHostWanted = false;
+  bool get localHostWanted => _localHostWanted;
+
   AutostartOption _localAutostartMode = AutostartOption.disabled;
   AutostartOption get localAutostartMode => _localAutostartMode;
 
@@ -77,6 +81,8 @@ class AccountDiscoveryService extends ChangeNotifier {
       }
     }
 
+    _localHostWanted = prefs.getBool(_localHostWantedKey) ?? false;
+
     await _startLanDiscoveryListener();
     if (_session != null) {
       await _syncAccountFileForWindowsHost(_session);
@@ -86,12 +92,19 @@ class AccountDiscoveryService extends ChangeNotifier {
     }
     _safeNotify();
 
-    // 异步探测本地 19820 端口与本机开机自启状态，不阻塞首帧渲染
+    // 异步探测本地 19820 端口与本机开机自启状态，不阻塞首帧渲染；
+    // 若用户上次开启了「允许本机被远控」且当前尚未运行（例如关机重启后打开 App），自动拉起上线
     if (Platform.isWindows) {
-      _isLocalHostPortListening().then((running) {
-        if (!_disposed && running != _localHostRunning) {
-          _localHostRunning = running;
-          _safeNotify();
+      final inFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+      _isLocalHostPortListening().then((running) async {
+        if (_disposed) return;
+        if (running) {
+          if (!_localHostRunning) {
+            _localHostRunning = true;
+            _safeNotify();
+          }
+        } else if (_localHostWanted && !inFlutterTest) {
+          await toggleLocalWindowsHost(true, persistChoice: false);
         }
       });
       refreshLocalAutostartMode();
@@ -306,9 +319,9 @@ class AccountDiscoveryService extends ChangeNotifier {
       _disconnectCloudDirectory();
     }
     // 若本机被控服务正在运行，登录/切换账号后自动平滑重启使其立即归属新账号
-    if (Platform.isWindows && _localHostRunning) {
-      await toggleLocalWindowsHost(false);
-      await toggleLocalWindowsHost(true);
+    if (Platform.isWindows && (_localHostRunning || _localHostWanted)) {
+      await toggleLocalWindowsHost(false, persistChoice: false);
+      await toggleLocalWindowsHost(true, persistChoice: false);
     }
     _safeNotify();
     return null;
@@ -319,6 +332,9 @@ class AccountDiscoveryService extends ChangeNotifier {
     _cloudDevices = const [];
     _lanDevices.clear();
     _disconnectCloudDirectory();
+    if (Platform.isWindows && _localHostRunning) {
+      await toggleLocalWindowsHost(false, persistChoice: true);
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_accountKey);
     await _syncAccountFileForWindowsHost(null);
@@ -358,14 +374,22 @@ class AccountDiscoveryService extends ChangeNotifier {
     );
   }
 
-  /// Windows 端支持在 App 内一键启停本机被控服务（自动接管旧进程与端口占用，消费输出防阻塞）
-  Future<String?> toggleLocalWindowsHost(bool enable) async {
+  /// Windows 端支持在 App 内一键启停本机被控服务（自动接管旧进程与端口占用，消费输出防阻塞，并持久化开关状态）
+  Future<String?> toggleLocalWindowsHost(
+    bool enable, {
+    bool persistChoice = true,
+  }) async {
     if (!Platform.isWindows) return '仅 Windows 桌面端支持作为被控端上线';
     if (!enable) {
       _managedHostProcess?.kill();
       _managedHostProcess = null;
       await _killExistingWindowsHostProcesses();
       _localHostRunning = false;
+      if (persistChoice) {
+        _localHostWanted = false;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_localHostWantedKey, false);
+      }
       _safeNotify();
       return null;
     }
@@ -437,12 +461,22 @@ class AccountDiscoveryService extends ChangeNotifier {
         }
         if (await _isLocalHostPortListening()) {
           _localHostRunning = true;
+          if (persistChoice) {
+            _localHostWanted = true;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool(_localHostWantedKey, true);
+          }
           _safeNotify();
           return null;
         }
       }
 
       _localHostRunning = true;
+      if (persistChoice) {
+        _localHostWanted = true;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_localHostWantedKey, true);
+      }
       _safeNotify();
       return null;
     } catch (e) {

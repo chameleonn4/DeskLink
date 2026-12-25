@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:desklink_client/main.dart';
 import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
+import 'package:desklink_client/services/account_discovery_service.dart';
 import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 import 'package:desklink_client/ui/tactile_button.dart';
@@ -72,6 +73,16 @@ void main() {
     expect(s1.accountTag, s2.accountTag);
     expect(s1.accountTag.length, 16);
     expect(s1.accountSecretHash, s2.accountSecretHash);
+  });
+
+  test('本机被控开关持久化状态可被正确恢复', () async {
+    SharedPreferences.setMockInitialValues({
+      'desklink_local_host_wanted_v1': true,
+    });
+    final svc = AccountDiscoveryService();
+    await svc.initialize();
+    expect(svc.localHostWanted, isTrue);
+    svc.dispose();
   });
 
   test('Apple 设备机型标识符精准映射验证', () {
