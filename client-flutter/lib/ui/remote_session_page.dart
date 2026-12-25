@@ -537,6 +537,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                       );
                     }
                   },
+                  // 原生支持 iPad 妙控键盘触控板 / Magic Trackpad 双指上下左右平滑滚动，
+                  // 同时与外接物理键盘和手指触屏完全并存、互不冲突
+                  onPointerPanZoomUpdate: (e) {
+                    if (connected && !_viewOnly) {
+                      final dx = (e.panDelta.dx * 2.5).round();
+                      final dy = (e.panDelta.dy * 2.5).round();
+                      if (dx != 0 || dy != 0) {
+                        _controller.sendMouseWheel(dx, dy);
+                      }
+                    }
+                  },
                   child: _controller.rendererReady
                       ? RTCVideoView(
                           _controller.remoteRenderer,

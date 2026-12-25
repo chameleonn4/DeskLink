@@ -1328,36 +1328,36 @@ class _HomePageState extends State<HomePage> {
           backgroundColor: AppleTokens.bgGrouped(context),
           margin: const EdgeInsets.only(bottom: 18),
           header: Text('触控与外设输入', style: headerStyle),
+          footer: Text(
+            '外接蓝牙/妙控键盘、鼠标与 iPad 妙控板（含双指滚动）始终与手指触屏同时生效，无需手动切换。',
+            style: footerStyle,
+          ),
           children: [
             CupertinoListTile(
               backgroundColor: AppleTokens.bgCell(context),
-              title: Text('移动端默认触控模式', style: titleStyle),
-              subtitle: Text('触控板适合单手精准移动，直触支持双指缩放', style: subStyle),
-              trailing: CupertinoSlidingSegmentedControl<TouchInputMode>(
-                groupValue: _prefs.defaultTouchMode,
-                children: {
-                  TouchInputMode.trackpad: Text(
-                    '触控板',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: labelColor,
-                    ),
+              title: Text('手指触屏交互方式', style: titleStyle),
+              subtitle: Text(
+                '仅影响手指直接触摸屏幕：虚拟触控板适合单手推光标，手指直触适合点哪点哪',
+                style: subStyle,
+              ),
+              trailing: TactilePopupMenu<TouchInputMode>(
+                value: _prefs.defaultTouchMode,
+                reduceTransparency: _prefs.reduceTransparency,
+                menuWidth: 230,
+                options: const [
+                  TactileMenuOption(
+                    value: TouchInputMode.trackpad,
+                    label: '虚拟触控板（单指推光标）',
+                    subtitle: '适合手机单手精准点小按钮',
                   ),
-                  TouchInputMode.directTouch: Text(
-                    '直触',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: labelColor,
-                    ),
+                  TactileMenuOption(
+                    value: TouchInputMode.directTouch,
+                    label: '手指直触（点哪点哪）',
+                    subtitle: '配合 iPad 妙控板随时伸手点屏最自然',
                   ),
-                },
-                onValueChanged: (v) {
-                  if (v != null) {
-                    _updatePrefs(_prefs.copyWith(defaultTouchMode: v));
-                  }
-                },
+                ],
+                onChanged: (v) =>
+                    _updatePrefs(_prefs.copyWith(defaultTouchMode: v)),
               ),
             ),
             CupertinoListTile(
