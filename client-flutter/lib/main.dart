@@ -20,9 +20,11 @@ class DeskLinkApp extends StatelessWidget {
     // iOS / iPadOS / macOS 遵循 Apple HIG 保持系统原生 SF Pro + PingFang SC
     final String? platformFont =
         Platform.isWindows ? AppleTokens.windowsFontFamily : null;
+    // 关键：必须显式保留 CupertinoColors.label 动态语义色，否则浅色模式下会丢失黑字回退成白字
     final baseTextStyle = TextStyle(
       fontFamily: platformFont,
       fontFamilyFallback: AppleTokens.cjkFontFallback,
+      color: CupertinoColors.label,
       letterSpacing: 0,
     );
 
@@ -40,7 +42,9 @@ class DeskLinkApp extends StatelessWidget {
       ],
       theme: CupertinoThemeData(
         primaryColor: AppleTokens.accentLight,
+        scaffoldBackgroundColor: CupertinoColors.systemGroupedBackground,
         textTheme: CupertinoTextThemeData(
+          primaryColor: AppleTokens.accentLight,
           textStyle: baseTextStyle.copyWith(fontSize: 15),
           actionTextStyle: baseTextStyle.copyWith(
             fontSize: 15,
@@ -54,8 +58,16 @@ class DeskLinkApp extends StatelessWidget {
             fontSize: 32,
             fontWeight: FontWeight.w700,
           ),
-          tabLabelTextStyle: baseTextStyle.copyWith(fontSize: 11),
+          navActionTextStyle: baseTextStyle.copyWith(
+            fontSize: 16,
+            color: AppleTokens.accentLight,
+          ),
+          tabLabelTextStyle: baseTextStyle.copyWith(
+            fontSize: 11,
+            color: CupertinoColors.secondaryLabel,
+          ),
           pickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
+          dateTimePickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
         ),
       ),
       home: const HomePage(),

@@ -96,11 +96,17 @@ void main() {
     expect(tapped, 3);
   });
 
-  testWidgets('DeskLinkApp 正常渲染账号与全部设备首页', (WidgetTester tester) async {
+  testWidgets('DeskLinkApp 正常渲染账号与全部设备首页且保持高对比度文字语义色',
+      (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const DeskLinkApp());
     await tester.pumpAndSettle();
     expect(find.text('全部设备'), findsWidgets);
     expect(find.text('登录账号开启自动发现'), findsOneWidget);
+
+    final ctx = tester.element(find.text('全部设备').first);
+    final resolvedTextColor =
+        CupertinoDynamicColor.resolve(CupertinoTheme.of(ctx).textTheme.textStyle.color!, ctx);
+    expect(resolvedTextColor, isNot(CupertinoColors.white));
   });
 }

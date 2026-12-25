@@ -246,6 +246,9 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
           controller: controller,
           placeholder: placeholder,
           obscureText: obscure,
+          style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
+          placeholderStyle:
+              TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF2C2C2E) : CupertinoColors.white,

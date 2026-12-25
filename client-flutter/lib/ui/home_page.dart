@@ -1126,35 +1126,71 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildSettingsBody(BuildContext context, {required bool showTitle}) {
+    final labelColor = AppleTokens.label(context);
+    final secondaryColor = AppleTokens.label2(context);
+    final headerStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: secondaryColor,
+    );
+    final footerStyle = TextStyle(
+      fontSize: 12.5,
+      height: 1.45,
+      color: secondaryColor,
+    );
+    final titleStyle = TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.w500,
+      color: labelColor,
+    );
+    final subStyle = TextStyle(
+      fontSize: 12.5,
+      color: secondaryColor,
+    );
+
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       children: [
         if (showTitle)
           Padding(
-            padding: const EdgeInsets.only(left: 8, bottom: 16),
+            padding: const EdgeInsets.only(left: 4, bottom: 18),
             child: Text(
               '控制与无障碍偏好',
               style: TextStyle(
                 fontSize: 28,
                 fontWeight: FontWeight.w700,
-                color: AppleTokens.label(context),
+                color: labelColor,
               ),
             ),
           ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: AppleTokens.bgGrouped(context),
           margin: const EdgeInsets.only(bottom: 18),
-          header: const Text('触控与外设输入'),
+          header: Text('触控与外设输入', style: headerStyle),
           children: [
             CupertinoListTile(
-              title: const Text('移动端默认触控模式'),
-              subtitle: const Text('触控板适合单手精准移动，直触支持双指缩放'),
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('移动端默认触控模式', style: titleStyle),
+              subtitle: Text('触控板适合单手精准移动，直触支持双指缩放', style: subStyle),
               trailing: CupertinoSlidingSegmentedControl<TouchInputMode>(
                 groupValue: _prefs.defaultTouchMode,
-                children: const {
-                  TouchInputMode.trackpad:
-                      Text('触控板', style: TextStyle(fontSize: 12)),
-                  TouchInputMode.directTouch:
-                      Text('直触', style: TextStyle(fontSize: 12)),
+                children: {
+                  TouchInputMode.trackpad: Text(
+                    '触控板',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: labelColor,
+                    ),
+                  ),
+                  TouchInputMode.directTouch: Text(
+                    '直触',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: labelColor,
+                    ),
+                  ),
                 },
                 onValueChanged: (v) {
                   if (v != null) {
@@ -1164,8 +1200,12 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             CupertinoListTile(
-              title: const Text('Apple Command 键映射为 Windows Ctrl'),
-              subtitle: const Text('在 iPad 外接妙控键盘上使用 Cmd+C/V/Z 直接控 Windows'),
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('Apple Command 键映射为 Windows Ctrl', style: titleStyle),
+              subtitle: Text(
+                '在 iPad 外接妙控键盘上使用 Cmd+C/V/Z 直接控 Windows',
+                style: subStyle,
+              ),
               trailing: CupertinoSwitch(
                 value: _prefs.mapCommandToControl,
                 onChanged: (v) =>
@@ -1175,15 +1215,18 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: AppleTokens.bgGrouped(context),
           margin: const EdgeInsets.only(bottom: 18),
-          header: const Text('画面比例与隐私屏保'),
-          footer: const Text(
+          header: Text('画面比例与隐私屏保', style: headerStyle),
+          footer: Text(
             '隐私屏保默认关闭；即使在会话中开启了隐私屏保或更改了比例，退出远控后台式机也会自动恢复正常。',
+            style: footerStyle,
           ),
           children: [
             CupertinoListTile(
-              title: const Text('默认屏幕比例'),
-              subtitle: Text(_prefs.defaultAspectMode.label),
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('默认屏幕比例', style: titleStyle),
+              subtitle: Text(_prefs.defaultAspectMode.label, style: subStyle),
               trailing: TactileButton(
                 variant: TactileButtonVariant.tertiary,
                 size: TactileButtonSize.compact,
@@ -1197,8 +1240,12 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             CupertinoListTile(
-              title: const Text('连接时默认开启隐私屏保'),
-              subtitle: const Text('默认关闭，亦可在远控过程中随时切换与上传本地屏保图片'),
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('连接时默认开启隐私屏保', style: titleStyle),
+              subtitle: Text(
+                '默认关闭，亦可在远控过程中随时切换与上传本地屏保图片',
+                style: subStyle,
+              ),
               trailing: CupertinoSwitch(
                 value: _prefs.defaultPrivacyEnabled,
                 onChanged: (v) =>
@@ -1208,14 +1255,17 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          backgroundColor: AppleTokens.bgGrouped(context),
           margin: EdgeInsets.zero,
-          header: const Text('显示与无障碍'),
-          footer: const Text(
+          header: Text('显示与无障碍', style: headerStyle),
+          footer: Text(
             '外观自动跟随系统浅色与深色模式。若希望节省电量或提升文字对比度，可开启降低透明度将悬浮控制条切换为实心表面。',
+            style: footerStyle,
           ),
           children: [
             CupertinoListTile(
-              title: const Text('降低透明度（实心悬浮栏）'),
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('降低透明度（实心悬浮栏）', style: titleStyle),
               trailing: CupertinoSwitch(
                 value: _prefs.reduceTransparency,
                 onChanged: (v) =>
@@ -1684,6 +1734,9 @@ class _AppleFormField extends StatelessWidget {
           controller: controller,
           placeholder: placeholder,
           obscureText: obscureText,
+          style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
+          placeholderStyle:
+              TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF2C2C2E) : CupertinoColors.white,
