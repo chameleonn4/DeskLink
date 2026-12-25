@@ -51,10 +51,11 @@ void main() {
     expect(dir.formattedSize, '文件夹');
   });
 
-  test('阶段三默认偏好：比例默认自动匹配，隐私屏保严格默认关闭', () {
+  test('阶段三默认偏好：比例默认自动匹配，隐私屏保严格默认关闭，关闭主窗口默认最小化至托盘', () {
     const prefs = AppPreferences();
     expect(prefs.defaultAspectMode, DisplayAspectMode.auto);
     expect(prefs.defaultPrivacyEnabled, isFalse);
+    expect(prefs.closeAction, CloseActionMode.minimizeToTray);
   });
 
   test('同账号脱敏标签与派生密钥一致性验证（大小写不敏感）', () {

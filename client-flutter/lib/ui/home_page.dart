@@ -26,6 +26,9 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  static const MethodChannel _trayChannel =
+      MethodChannel('com.desklink/window_tray');
+
   final StorageService _storage = StorageService();
   final AccountDiscoveryService _accountService = AccountDiscoveryService();
 
@@ -69,6 +72,17 @@ class _HomePageState extends State<HomePage> {
       _prefs = prefs;
       _loading = false;
     });
+    // 异步同步给 Win32 原生窗口关闭拦截策略，不阻塞首帧渲染
+    _syncWindowCloseAction(prefs.closeAction);
+  }
+
+  Future<void> _syncWindowCloseAction(CloseActionMode mode) async {
+    if (!Platform.isWindows) return;
+    try {
+      await _trayChannel.invokeMethod<void>('setCloseAction', mode.id);
+    } catch (_) {
+      // 测试环境或非 Windows 平台忽略
+    }
   }
 
   AccountDevice? get _selectedAccountDevice {
@@ -104,8 +118,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _updatePrefs(AppPreferences next) async {
+    final closeChanged = next.closeAction != _prefs.closeAction;
     setState(() => _prefs = next);
     await _storage.savePreferences(next);
+    if (closeChanged) {
+      await _syncWindowCloseAction(next.closeAction);
+    }
   }
 
   Future<void> _openDeviceInfoSheet(AccountDevice device) async {
@@ -1425,10 +1443,39 @@ class _HomePageState extends State<HomePage> {
             header: Text('启动与系统集成', style: headerStyle),
             footer: Text(
               _autostartNotice ??
-                  '默认关闭开机自启，完全由你自主选择。选择「管理员高权限自启」可支持远程操作 Windows UAC 管理员弹窗。',
+                  '默认点击关闭按钮会最小化至右下角系统托盘（右键托盘图标可彻底退出）；开机自启默认关闭，可按需开启。',
               style: footerStyle,
             ),
             children: [
+              CupertinoListTile(
+                backgroundColor: AppleTokens.bgCell(context),
+                title: Text('关闭主窗口时', style: titleStyle),
+                subtitle: Text(
+                  _prefs.closeAction == CloseActionMode.minimizeToTray
+                      ? '最小化到任务栏托盘保持后台在线，右键托盘图标可退出'
+                      : '点击右上角关闭按钮直接退出 DeskLink',
+                  style: subStyle,
+                ),
+                trailing: TactilePopupMenu<CloseActionMode>(
+                  value: _prefs.closeAction,
+                  reduceTransparency: _prefs.reduceTransparency,
+                  menuWidth: 256,
+                  options: const [
+                    TactileMenuOption(
+                      value: CloseActionMode.minimizeToTray,
+                      label: '最小化至系统托盘（默认）',
+                      subtitle: '隐藏窗口但保持本机被控与发现服务在线',
+                    ),
+                    TactileMenuOption(
+                      value: CloseActionMode.exitApp,
+                      label: '直接退出程序',
+                      subtitle: '点击关闭按钮立即彻底退出',
+                    ),
+                  ],
+                  onChanged: (next) =>
+                      _updatePrefs(_prefs.copyWith(closeAction: next)),
+                ),
+              ),
               CupertinoListTile(
                 backgroundColor: AppleTokens.bgCell(context),
                 title: Text('本机被控服务开机自启', style: titleStyle),

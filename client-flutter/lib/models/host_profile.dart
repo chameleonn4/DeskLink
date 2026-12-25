@@ -310,6 +310,22 @@ enum AutostartOption {
   }
 }
 
+enum CloseActionMode {
+  minimizeToTray('minimizeToTray', '最小化至系统托盘（默认）'),
+  exitApp('exitApp', '直接退出程序');
+
+  const CloseActionMode(this.id, this.label);
+  final String id;
+  final String label;
+
+  static CloseActionMode fromId(String? id) {
+    return CloseActionMode.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => CloseActionMode.minimizeToTray,
+    );
+  }
+}
+
 class AppPreferences {
   const AppPreferences({
     this.defaultTouchMode = TouchInputMode.trackpad,
@@ -320,6 +336,7 @@ class AppPreferences {
     this.defaultPrivacyEnabled = false,
     this.defaultPrivacyPreset = PrivacyPresetOption.aurora,
     this.defaultBlockLocalInput = true,
+    this.closeAction = CloseActionMode.minimizeToTray,
   });
 
   final TouchInputMode defaultTouchMode;
@@ -330,6 +347,7 @@ class AppPreferences {
   final bool defaultPrivacyEnabled;
   final PrivacyPresetOption defaultPrivacyPreset;
   final bool defaultBlockLocalInput;
+  final CloseActionMode closeAction;
 
   AppPreferences copyWith({
     TouchInputMode? defaultTouchMode,
@@ -340,6 +358,7 @@ class AppPreferences {
     bool? defaultPrivacyEnabled,
     PrivacyPresetOption? defaultPrivacyPreset,
     bool? defaultBlockLocalInput,
+    CloseActionMode? closeAction,
   }) {
     return AppPreferences(
       defaultTouchMode: defaultTouchMode ?? this.defaultTouchMode,
@@ -352,6 +371,7 @@ class AppPreferences {
       defaultPrivacyPreset: defaultPrivacyPreset ?? this.defaultPrivacyPreset,
       defaultBlockLocalInput:
           defaultBlockLocalInput ?? this.defaultBlockLocalInput,
+      closeAction: closeAction ?? this.closeAction,
     );
   }
 }
