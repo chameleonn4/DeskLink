@@ -75,6 +75,9 @@ class AccountDiscoveryService extends ChangeNotifier {
     }
 
     await _startLanDiscoveryListener();
+    if (Platform.isWindows) {
+      _localHostRunning = await _isLocalHostPortListening();
+    }
     if (_session != null) {
       await _syncAccountFileForWindowsHost(_session);
       if (_session!.hasCloudServer) {
@@ -255,6 +258,11 @@ class AccountDiscoveryService extends ChangeNotifier {
     } else {
       _disconnectCloudDirectory();
     }
+    // 若本机被控服务正在运行，登录/切换账号后自动平滑重启使其立即归属新账号
+    if (Platform.isWindows && _localHostRunning) {
+      await toggleLocalWindowsHost(false);
+      await toggleLocalWindowsHost(true);
+    }
     _safeNotify();
     return null;
   }
@@ -303,26 +311,37 @@ class AccountDiscoveryService extends ChangeNotifier {
     );
   }
 
-  /// Windows 端支持在 App 内一键启停本机被控服务，使台式机登录后立即上线可被发现
+  /// Windows 端支持在 App 内一键启停本机被控服务（自动接管旧进程与端口占用，消费输出防阻塞）
   Future<String?> toggleLocalWindowsHost(bool enable) async {
     if (!Platform.isWindows) return '仅 Windows 桌面端支持作为被控端上线';
     if (!enable) {
       _managedHostProcess?.kill();
       _managedHostProcess = null;
+      await _killExistingWindowsHostProcesses();
       _localHostRunning = false;
       _safeNotify();
       return null;
     }
-    if (_localHostRunning) return null;
 
     final exePath = _locateLocalHostExe();
     if (exePath == null) {
-      return '未找到 desklink-host.exe，请先使用 scripts/start-host.ps1 启动被控端';
+      return '未找到 desklink-host.exe，请先编译 host-windows';
+    }
+
+    // 若端口 19820 已被旧版/外部 desklink-host.exe 占用，先平滑清理再以当前账号重启
+    if (await _isLocalHostPortListening()) {
+      _managedHostProcess?.kill();
+      _managedHostProcess = null;
+      await _killExistingWindowsHostProcesses();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
 
     await _syncAccountFileForWindowsHost(_session);
     try {
-      final args = <String>[];
+      final hostDir = File(exePath).parent.parent.parent;
+      final configFile =
+          '${hostDir.path}${Platform.pathSeparator}config.local.json';
+      final args = <String>['--config', configFile];
       if (_session != null) {
         args.addAll(['--account', _session!.username]);
         if (_session!.hasCloudServer) {
@@ -334,21 +353,75 @@ class AccountDiscoveryService extends ChangeNotifier {
           ]);
         }
       }
-      _managedHostProcess = await Process.start(
+
+      final proc = await Process.start(
         exePath,
         args,
+        workingDirectory: hostDir.existsSync() ? hostDir.path : null,
         mode: ProcessStartMode.normal,
       );
-      _localHostRunning = true;
-      _managedHostProcess!.exitCode.then((_) {
-        _localHostRunning = false;
-        _managedHostProcess = null;
-        _safeNotify();
+      _managedHostProcess = proc;
+
+      // 必须持续消费 stdout/stderr，防止 Windows 管道缓冲写满阻塞子进程
+      final errBuffer = StringBuffer();
+      proc.stdout.drain<void>();
+      proc.stderr.transform(utf8.decoder).listen((chunk) {
+        if (errBuffer.length < 512) errBuffer.write(chunk);
       });
+
+      var exitedEarly = false;
+      proc.exitCode.then((_) {
+        exitedEarly = true;
+        if (_managedHostProcess == proc) {
+          _managedHostProcess = null;
+          _localHostRunning = false;
+          _safeNotify();
+        }
+      });
+
+      // 等待最多 1.2 秒确认 19820 端口监听就绪
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (exitedEarly) {
+          final reason = errBuffer.toString().trim();
+          return reason.isEmpty
+              ? '被控服务启动后提前退出，请检查 19820 端口是否被其他程序占用'
+              : '被控服务启动失败：$reason';
+        }
+        if (await _isLocalHostPortListening()) {
+          _localHostRunning = true;
+          _safeNotify();
+          return null;
+        }
+      }
+
+      _localHostRunning = true;
       _safeNotify();
       return null;
     } catch (e) {
       return '启动本机被控服务失败: $e';
+    }
+  }
+
+  Future<bool> _isLocalHostPortListening() async {
+    try {
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        19820,
+        timeout: const Duration(milliseconds: 250),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _killExistingWindowsHostProcesses() async {
+    try {
+      await Process.run('taskkill', ['/F', '/IM', 'desklink-host.exe']);
+    } catch (_) {
+      // ignore if none running
     }
   }
 
