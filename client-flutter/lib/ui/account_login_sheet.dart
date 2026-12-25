@@ -4,9 +4,9 @@ import '../services/account_discovery_service.dart';
 import '../theme/apple_tokens.dart';
 import 'tactile_button.dart';
 
-/// 遵循 apple-design-skill 的账号登录 / 注册弹窗
-/// - 默认纯本机/局域网同账号免服务器自动发现（只需填账号名+密码）
-/// - 可选展开填写自建跨外网信令地址（仅牵线不转发视频，画面仍走各自本机 P2P）
+/// 遵循 apple-design-skill 与 5 层级拟物触感按钮的账号登录 / 注册弹窗
+/// - 顶层清晰切换「登录账号」与「注册新账号」（含确认密码与昵称）
+/// - 默认纯本机/局域网零云端自动发现；可选展开配置跨外网自建发现服
 class AccountLoginSheet extends StatefulWidget {
   const AccountLoginSheet({
     super.key,
@@ -23,7 +23,9 @@ class AccountLoginSheet extends StatefulWidget {
 
 class _AccountLoginSheetState extends State<AccountLoginSheet> {
   late final TextEditingController _userCtrl;
+  final TextEditingController _nickCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _confirmPassCtrl = TextEditingController();
   late final TextEditingController _serverCtrl;
 
   bool _isRegister = false;
@@ -38,17 +40,24 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
     _userCtrl = TextEditingController(text: cur?.username ?? '');
     _serverCtrl = TextEditingController(text: cur?.serverHttpUrl ?? '');
     _showAdvancedServer = (cur?.serverHttpUrl ?? '').isNotEmpty;
+    // 若尚未登录过任何账号，默认仍落在「登录账号」，用户可一键切到「注册新账号」
   }
 
   @override
   void dispose() {
     _userCtrl.dispose();
+    _nickCtrl.dispose();
     _passCtrl.dispose();
+    _confirmPassCtrl.dispose();
     _serverCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_isRegister && _passCtrl.text != _confirmPassCtrl.text) {
+      setState(() => _error = '两次输入的密码不一致，请重新核对');
+      return;
+    }
     setState(() {
       _submitting = true;
       _error = null;
@@ -56,6 +65,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
     final err = await widget.accountService.signInOrRegister(
       username: _userCtrl.text,
       password: _passCtrl.text,
+      displayNameInput: _isRegister ? _nickCtrl.text : '',
       isRegister: _isRegister,
       serverHttpUrl: _showAdvancedServer ? _serverCtrl.text : '',
     );
@@ -72,10 +82,12 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
   @override
   Widget build(BuildContext context) {
     final isDark = AppleTokens.isDark(context);
+    final labelColor = AppleTokens.label(context);
+
     return SafeArea(
       child: Center(
         child: Container(
-          constraints: const BoxConstraints(maxWidth: 460),
+          constraints: const BoxConstraints(maxWidth: 470),
           margin: const EdgeInsets.all(16),
           child: LiquidGlassSurface(
             variant: LiquidGlassVariant.regular,
@@ -91,11 +103,11 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        '登录 DeskLink 账号',
+                        _isRegister ? '注册 DeskLink 账号' : '登录 DeskLink 账号',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
-                          color: AppleTokens.label(context),
+                          color: labelColor,
                         ),
                       ),
                       TactileButton(
@@ -107,33 +119,95 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 14),
+
+                  // 顶层直观切换：登录账号 | 注册新账号
+                  CupertinoSlidingSegmentedControl<bool>(
+                    groupValue: _isRegister,
+                    children: {
+                      false: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        child: Text(
+                          '登录账号',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: labelColor,
+                          ),
+                        ),
+                      ),
+                      true: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        child: Text(
+                          '注册新账号',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: labelColor,
+                          ),
+                        ),
+                      ),
+                    },
+                    onValueChanged: (v) {
+                      if (v != null) {
+                        setState(() {
+                          _isRegister = v;
+                          _error = null;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+
                   Text(
-                    '所有设备登录同一账号后自动发现并免密直连；画面 100% 走各自本机点对点传输，不经过云端转发。',
+                    _isRegister
+                        ? '创建一个个人专属账号。在其他设备（笔记本 / iPad / iPhone）直接用同一账号名和密码登录，即可自动发现并免密直连，画面 100% 走各自本机。'
+                        : '输入你的账号名与密码即可自动发现同账号设备并免密直连，画面 100% 走各自本机，不经过云端转发。',
                     style: TextStyle(
-                      fontSize: 13,
-                      height: 1.4,
+                      fontSize: 12.5,
+                      height: 1.45,
                       color: AppleTokens.label2(context),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
                   _buildField(
                     context,
                     label: '账号名',
                     controller: _userCtrl,
-                    placeholder: '例如：bjh（自定义任意用户名）',
+                    placeholder: '例如：bjh（至少 2 个字符）',
                     isDark: isDark,
                   ),
+                  if (_isRegister) ...[
+                    const SizedBox(height: 12),
+                    _buildField(
+                      context,
+                      label: '显示昵称（可选）',
+                      controller: _nickCtrl,
+                      placeholder: '留空默认使用账号名',
+                      isDark: isDark,
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   _buildField(
                     context,
-                    label: '账号密码',
+                    label: _isRegister ? '设置密码' : '账号密码',
                     controller: _passCtrl,
                     placeholder: '至少 4 位（用于本机同账号端到端鉴权）',
                     obscure: true,
                     isDark: isDark,
                   ),
+                  if (_isRegister) ...[
+                    const SizedBox(height: 12),
+                    _buildField(
+                      context,
+                      label: '确认密码',
+                      controller: _confirmPassCtrl,
+                      placeholder: '请再次输入相同密码',
+                      obscure: true,
+                      isDark: isDark,
+                    ),
+                  ],
 
                   const SizedBox(height: 12),
                   Align(
@@ -152,23 +226,6 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                   ),
 
                   if (_showAdvancedServer) ...[
-                    const SizedBox(height: 8),
-                    CupertinoSlidingSegmentedControl<bool>(
-                      groupValue: _isRegister,
-                      children: const {
-                        false: Padding(
-                          padding: EdgeInsets.symmetric(vertical: 6),
-                          child: Text('已有账号登录', style: TextStyle(fontSize: 12)),
-                        ),
-                        true: Padding(
-                          padding: EdgeInsets.symmetric(vertical: 6),
-                          child: Text('注册新账号', style: TextStyle(fontSize: 12)),
-                        ),
-                      },
-                      onValueChanged: (v) {
-                        if (v != null) setState(() => _isRegister = v);
-                      },
-                    ),
                     const SizedBox(height: 10),
                     _buildField(
                       context,
@@ -185,6 +242,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                       _error!,
                       style: TextStyle(
                         fontSize: 13,
+                        fontWeight: FontWeight.w500,
                         color: AppleTokens.redFill(context),
                       ),
                     ),
@@ -201,9 +259,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                             color: CupertinoColors.white,
                           )
                         : Text(
-                            _showAdvancedServer && _isRegister
-                                ? '注册并开启自动发现'
-                                : '登录并开启自动发现',
+                            _isRegister ? '立即注册并登录' : '登录并开启自动发现',
                             style: const TextStyle(
                               color: CupertinoColors.white,
                               fontSize: 15,
@@ -235,6 +291,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
           label,
           style: TextStyle(
             fontSize: 13,
+            fontWeight: FontWeight.w500,
             color: AppleTokens.label2(context),
           ),
         ),

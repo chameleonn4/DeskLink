@@ -121,7 +121,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('全部设备'), findsWidgets);
     expect(find.text('本机'), findsWidgets);
-    expect(find.text('登录账号开启自动发现'), findsOneWidget);
+    expect(find.text('登录 / 注册账号'), findsOneWidget);
 
     final ctx = tester.element(find.text('全部设备').first);
     final resolvedTextColor =

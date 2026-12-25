@@ -970,7 +970,7 @@ class _HomePageState extends State<HomePage> {
                     size: TactileButtonSize.regular,
                     label: loggedIn
                         ? '切换账号 (${_accountService.session!.username})'
-                        : '登录账号开启自动发现',
+                        : '登录 / 注册账号',
                     onPressed: _openAccountLogin,
                   ),
                 ],

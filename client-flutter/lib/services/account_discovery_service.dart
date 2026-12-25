@@ -25,6 +25,7 @@ class _LanBeaconRecord {
 /// 3) Windows 桌面端自动将登录账号同步给本机 desklink-host，支持一键启动本机被控服务
 class AccountDiscoveryService extends ChangeNotifier {
   static const _accountKey = 'desklink_account_session_v1';
+  static const _localRegistryKey = 'desklink_local_accounts_v1';
   static const int lanDiscoveryPort = 19822;
 
   final DeviceIdentityService _identityService = DeviceIdentityService();
@@ -185,12 +186,15 @@ class AccountDiscoveryService extends ChangeNotifier {
       allDevices.where((d) => d.category == DeviceCategory.mobile).toList();
 
   /// 登录或注册账号：
-  /// - 若填写了 serverHttpUrl（自建公网/内网信令中心），先向服务器完成登录/注册拿到 Token；
-  /// - 若留空 serverHttpUrl，直接启用“纯局域网同账号免密自动发现”模式！
+  /// - 若填写了 serverHttpUrl（自建公网/内网信令中心），向服务器完成注册/登录拿到 Token；
+  /// - 若留空 serverHttpUrl（纯本机/局域网零云端模式）：
+  ///   * 注册：校验本机未重复注册后保存单向密钥哈希并立即登录；
+  ///   * 登录：若本机已有该账号记录则校验密码一致性；若是在新设备（笔记本/iPad/iPhone）直接登录同一账号，自动派生同账号密钥实现局域网免密发现。
   Future<String?> signInOrRegister({
     required String username,
     required String password,
     required bool isRegister,
+    String displayNameInput = '',
     String serverHttpUrl = '',
   }) async {
     _lastError = null;
@@ -199,9 +203,10 @@ class AccountDiscoveryService extends ChangeNotifier {
     if (password.length < 4) return '密码至少需要 4 位';
 
     final secretHash = AccountSession.deriveSecretHash(cleanUser, password);
-    var accountId = 'lan-$cleanUser';
+    var accountId = 'lan-${cleanUser.toLowerCase()}';
     var token = '';
-    var displayName = cleanUser;
+    var displayName =
+        displayNameInput.trim().isEmpty ? cleanUser : displayNameInput.trim();
     final cleanServer = serverHttpUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
     if (cleanServer.isNotEmpty) {
@@ -220,7 +225,7 @@ class AccountDiscoveryService extends ChangeNotifier {
         req.write(jsonEncode({
           'username': cleanUser,
           'password': password,
-          'displayName': cleanUser,
+          'displayName': displayName,
         }));
         final res = await req.close();
         final bodyStr = await res.transform(utf8.decoder).join();
@@ -230,11 +235,49 @@ class AccountDiscoveryService extends ChangeNotifier {
         }
         accountId = body['accountId'] as String? ?? accountId;
         token = body['token'] as String? ?? '';
-        displayName = body['displayName'] as String? ?? cleanUser;
+        displayName = body['displayName'] as String? ?? displayName;
       } catch (e) {
         return '无法连接账号服务器：$e';
       } finally {
         httpClient.close();
+      }
+    } else {
+      // 纯本机/局域网零云端模式：本机单向哈希账本校验
+      final prefs = await SharedPreferences.getInstance();
+      final regRaw = prefs.getString(_localRegistryKey);
+      final Map<String, dynamic> localAccounts = regRaw != null && regRaw.isNotEmpty
+          ? (jsonDecode(regRaw) as Map<String, dynamic>)
+          : <String, dynamic>{};
+      final key = cleanUser.toLowerCase();
+      final existing = localAccounts[key] as Map<String, dynamic>?;
+
+      if (isRegister) {
+        if (existing != null) {
+          return '本机已注册过账号「$cleanUser」，请切换到「登录账号」直接登录';
+        }
+        localAccounts[key] = {
+          'username': cleanUser,
+          'displayName': displayName,
+          'secretHash': secretHash,
+          'createdAt': DateTime.now().millisecondsSinceEpoch,
+        };
+        await prefs.setString(_localRegistryKey, jsonEncode(localAccounts));
+      } else {
+        if (existing != null) {
+          if (existing['secretHash'] != secretHash) {
+            return '账号或密码错误，请检查密码是否正确';
+          }
+          displayName = (existing['displayName'] as String?) ?? displayName;
+        } else {
+          // 在第二台设备（如笔记本/iPad/iPhone）上首次登录你在台式机注册的同账号：自动登记到本机
+          localAccounts[key] = {
+            'username': cleanUser,
+            'displayName': displayName,
+            'secretHash': secretHash,
+            'createdAt': DateTime.now().millisecondsSinceEpoch,
+          };
+          await prefs.setString(_localRegistryKey, jsonEncode(localAccounts));
+        }
       }
     }
 
