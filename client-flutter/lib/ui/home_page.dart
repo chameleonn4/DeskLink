@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../models/account_models.dart';
 import '../models/host_profile.dart';
@@ -104,6 +105,163 @@ class _HomePageState extends State<HomePage> {
   Future<void> _updatePrefs(AppPreferences next) async {
     setState(() => _prefs = next);
     await _storage.savePreferences(next);
+  }
+
+  Future<void> _openDeviceInfoSheet(AccountDevice device) async {
+    final nameCtrl = TextEditingController(text: device.deviceName);
+    var copiedTip = '';
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final isDark = AppleTokens.isDark(ctx);
+          final labelColor = AppleTokens.label(ctx);
+          final subColor = AppleTokens.label2(ctx);
+          return SafeArea(
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 480),
+                margin: const EdgeInsets.all(16),
+                child: LiquidGlassSurface(
+                  variant: LiquidGlassVariant.regular,
+                  reduceTransparency: _prefs.reduceTransparency,
+                  borderRadius: BorderRadius.circular(AppleTokens.radius22),
+                  padding: const EdgeInsets.all(20),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '设备信息',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w700,
+                                color: labelColor,
+                              ),
+                            ),
+                            TactileButton(
+                              variant: TactileButtonVariant.ghost,
+                              size: TactileButtonSize.compact,
+                              borderRadius: 999,
+                              leadingIcon: CupertinoIcons.xmark,
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppleTokens.bgCell(ctx),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            children: [
+                              _DeviceInfoKVRow(
+                                label: '设备名称',
+                                value: device.deviceName,
+                              ),
+                              _DeviceInfoDivider(),
+                              _DeviceInfoKVRow(
+                                label: '设备 ID',
+                                value: device.deviceId,
+                                trailing: TactileButton(
+                                  variant: TactileButtonVariant.tertiary,
+                                  size: TactileButtonSize.compact,
+                                  label: copiedTip == 'id' ? '已复制' : '复制',
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: device.deviceId),
+                                    );
+                                    setModalState(() => copiedTip = 'id');
+                                  },
+                                ),
+                              ),
+                              if (device.osLabel.isNotEmpty) ...[
+                                _DeviceInfoDivider(),
+                                _DeviceInfoKVRow(
+                                  label: '系统版本',
+                                  value: device.osLabel,
+                                ),
+                              ],
+                              if (device.modelLabel.isNotEmpty) ...[
+                                _DeviceInfoDivider(),
+                                _DeviceInfoKVRow(
+                                  label: '硬件 / 机型',
+                                  value: device.modelLabel,
+                                ),
+                              ],
+                              if (device.directWsUrl.isNotEmpty) ...[
+                                _DeviceInfoDivider(),
+                                _DeviceInfoKVRow(
+                                  label: '局域网直连地址',
+                                  value: device.directWsUrl,
+                                  trailing: TactileButton(
+                                    variant: TactileButtonVariant.tertiary,
+                                    size: TactileButtonSize.compact,
+                                    label: copiedTip == 'url' ? '已复制' : '复制',
+                                    onPressed: () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(text: device.directWsUrl),
+                                      );
+                                      setModalState(() => copiedTip = 'url');
+                                    },
+                                  ),
+                                ),
+                              ],
+                              if (device.category ==
+                                  DeviceCategory.computer) ...[
+                                _DeviceInfoDivider(),
+                                _DeviceInfoKVRow(
+                                  label: '最高串流规格',
+                                  value:
+                                      '${device.width}×${device.height} · ${device.maxFps}Hz',
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (device.isThisDevice) ...[
+                          const SizedBox(height: 14),
+                          _AppleFormField(
+                            label: '自定义本机显示名称（留空恢复系统默认名）',
+                            controller: nameCtrl,
+                            placeholder: '例如：书房台式机 / BJH的LENOVO',
+                            isDark: isDark,
+                          ),
+                          const SizedBox(height: 12),
+                          TactileButton(
+                            variant: TactileButtonVariant.primary,
+                            size: TactileButtonSize.regular,
+                            expand: true,
+                            label: '保存本机名称',
+                            onPressed: () async {
+                              await _accountService
+                                  .renameLocalDevice(nameCtrl.text);
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            '设备 ID 用于跨设备精准识别与手动远程协助绑定。',
+                            style: TextStyle(fontSize: 12, color: subColor),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _openAccountLogin() async {
@@ -969,6 +1127,7 @@ class _HomePageState extends State<HomePage> {
                             _selectedAccountDeviceId = computers[i].deviceId;
                             _section = _WorkspaceSection.deviceDetail;
                           }),
+                          onInfoTap: () => _openDeviceInfoSheet(computers[i]),
                         ),
                       ],
                     ],
@@ -1003,6 +1162,7 @@ class _HomePageState extends State<HomePage> {
                         _AllDeviceRow(
                           device: mobiles[i],
                           onTap: null,
+                          onInfoTap: () => _openDeviceInfoSheet(mobiles[i]),
                         ),
                       ],
                     ],
@@ -1481,108 +1641,190 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
 }
 
 class _AllDeviceRow extends StatelessWidget {
-  const _AllDeviceRow({required this.device, required this.onTap});
+  const _AllDeviceRow({
+    required this.device,
+    required this.onTap,
+    required this.onInfoTap,
+  });
 
   final AccountDevice device;
   final VoidCallback? onTap;
+  final VoidCallback onInfoTap;
 
   @override
   Widget build(BuildContext context) {
     final icon = device.category == DeviceCategory.computer
         ? CupertinoIcons.desktopcomputer
-        : CupertinoIcons.device_phone_portrait;
+        : (device.platform == 'ipados'
+            ? CupertinoIcons.device_laptop
+            : CupertinoIcons.device_phone_portrait);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      child: TactileButton(
-        variant: TactileButtonVariant.ghost,
-        size: TactileButtonSize.compact,
-        expand: true,
-        borderRadius: 12,
-        onPressed: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color:
-                      AppleTokens.accentText(context).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  icon,
-                  size: 20,
-                  color: AppleTokens.accentText(context),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        children: [
+          Expanded(
+            child: TactileButton(
+              variant: TactileButtonVariant.ghost,
+              size: TactileButtonSize.compact,
+              expand: true,
+              borderRadius: 12,
+              onPressed: onTap ?? onInfoTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            device.deviceName,
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: AppleTokens.accentText(context)
+                            .withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 20,
+                        color: AppleTokens.accentText(context),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  device.deviceName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppleTokens.label(context),
+                                  ),
+                                ),
+                              ),
+                              if (device.isThisDevice) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppleTokens.accentText(context)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '本机',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppleTokens.accentText(context),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'ID: ${device.deviceId} · ${device.routeBadge}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: AppleTokens.label(context),
-                            ),
-                          ),
-                        ),
-                        if (device.isThisDevice) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppleTokens.accentText(context)
-                                  .withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '本机',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppleTokens.accentText(context),
-                              ),
+                              fontSize: 12,
+                              color: device.hostOnline
+                                  ? AppleTokens.green(context)
+                                  : AppleTokens.label2(context),
                             ),
                           ),
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      device.routeBadge,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: device.hostOnline
-                            ? AppleTokens.green(context)
-                            : AppleTokens.label2(context),
                       ),
                     ),
+                    if (onTap != null)
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 16,
+                        color: AppleTokens.label2(context),
+                      ),
                   ],
                 ),
               ),
-              if (onTap != null)
-                Icon(
-                  CupertinoIcons.chevron_right,
-                  size: 16,
-                  color: AppleTokens.label2(context),
-                ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 4),
+          TactileButton(
+            variant: TactileButtonVariant.ghost,
+            size: TactileButtonSize.compact,
+            borderRadius: 999,
+            leadingIcon: CupertinoIcons.info,
+            onPressed: onInfoTap,
+          ),
+        ],
       ),
+    );
+  }
+}
+
+class _DeviceInfoKVRow extends StatelessWidget {
+  const _DeviceInfoKVRow({
+    required this.label,
+    required this.value,
+    this.trailing,
+  });
+
+  final String label;
+  final String value;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 102,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                color: AppleTokens.label2(context),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: AppleTokens.label(context),
+              ),
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DeviceInfoDivider extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 0.5,
+      color: AppleTokens.separator(context),
     );
   }
 }

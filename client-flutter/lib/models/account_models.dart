@@ -91,6 +91,8 @@ class AccountDevice {
     required this.online,
     required this.hostOnline,
     this.isThisDevice = false,
+    this.modelLabel = '',
+    this.osLabel = '',
     this.lanIp,
     this.directPort = 19820,
     this.width = 2560,
@@ -107,6 +109,8 @@ class AccountDevice {
   final bool online;
   final bool hostOnline;
   final bool isThisDevice;
+  final String modelLabel;
+  final String osLabel;
   final String? lanIp;
   final int directPort;
   final int width;

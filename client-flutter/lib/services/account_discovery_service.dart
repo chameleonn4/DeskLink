@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/account_models.dart';
 import '../models/host_profile.dart';
+import 'device_identity_service.dart';
 
 class _LanBeaconRecord {
   _LanBeaconRecord({
@@ -24,17 +25,18 @@ class _LanBeaconRecord {
 /// 3) Windows 桌面端自动将登录账号同步给本机 desklink-host，支持一键启动本机被控服务
 class AccountDiscoveryService extends ChangeNotifier {
   static const _accountKey = 'desklink_account_session_v1';
-  static const _localDeviceIdKey = 'desklink_local_device_id';
   static const int lanDiscoveryPort = 19822;
+
+  final DeviceIdentityService _identityService = DeviceIdentityService();
+  LocalDeviceIdentity? _localIdentity;
+  LocalDeviceIdentity? get localIdentity => _localIdentity;
 
   AccountSession? _session;
   AccountSession? get session => _session;
   bool get isLoggedIn => _session != null && _session!.username.isNotEmpty;
 
-  String _localDeviceId = '';
-  String get localDeviceId => _localDeviceId;
-  String _localDeviceName = '';
-  String get localDeviceName => _localDeviceName;
+  String get localDeviceId => _localIdentity?.deviceId ?? 'local-device';
+  String get localDeviceName => _localIdentity?.deviceName ?? '本机';
 
   bool _cloudConnected = false;
   bool get cloudConnected => _cloudConnected;
@@ -59,10 +61,7 @@ class AccountDiscoveryService extends ChangeNotifier {
 
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
-    _localDeviceName = _detectLocalDeviceName();
-    _localDeviceId = prefs.getString(_localDeviceIdKey) ??
-        _sanitizeDeviceId(_localDeviceName);
-    await prefs.setString(_localDeviceIdKey, _localDeviceId);
+    _localIdentity = await _identityService.detect();
 
     final raw = prefs.getString(_accountKey);
     if (raw != null && raw.isNotEmpty) {
@@ -75,15 +74,28 @@ class AccountDiscoveryService extends ChangeNotifier {
     }
 
     await _startLanDiscoveryListener();
-    if (Platform.isWindows) {
-      _localHostRunning = await _isLocalHostPortListening();
-    }
     if (_session != null) {
       await _syncAccountFileForWindowsHost(_session);
       if (_session!.hasCloudServer) {
         _connectCloudDirectory();
       }
     }
+    _safeNotify();
+
+    // 异步探测本地 19820 端口，不阻塞首帧渲染
+    if (Platform.isWindows) {
+      _isLocalHostPortListening().then((running) {
+        if (!_disposed && running != _localHostRunning) {
+          _localHostRunning = running;
+          _safeNotify();
+        }
+      });
+    }
+  }
+
+  Future<void> renameLocalDevice(String newName) async {
+    await _identityService.saveCustomDeviceName(newName);
+    _localIdentity = await _identityService.detect();
     _safeNotify();
   }
 
@@ -100,7 +112,7 @@ class AccountDiscoveryService extends ChangeNotifier {
         platform: d.platform,
         online: d.online,
         hostOnline: d.hostOnline,
-        isThisDevice: d.deviceId == _localDeviceId,
+        isThisDevice: d.deviceId == localDeviceId,
         lanIp: d.lanIp,
         directPort: d.directPort,
         width: d.width,
@@ -122,7 +134,7 @@ class AccountDiscoveryService extends ChangeNotifier {
         platform: lan.platform,
         online: true,
         hostOnline: true,
-        isThisDevice: lan.deviceId == _localDeviceId,
+        isThisDevice: lan.deviceId == localDeviceId,
         lanIp: lan.lanIp,
         directPort: lan.directPort,
         width: lan.width,
@@ -133,40 +145,28 @@ class AccountDiscoveryService extends ChangeNotifier {
       );
     }
 
-    // 3. 确保“本机”始终出现在全部设备列表中（带本机标签）
-    if (isLoggedIn) {
-      final self = merged[_localDeviceId];
-      if (self == null) {
-        merged[_localDeviceId] = AccountDevice(
-          deviceId: _localDeviceId,
-          deviceName: _localDeviceName,
-          category: _localCategory(),
-          platform: _localPlatform(),
-          online: true,
-          hostOnline: _localHostRunning,
-          isThisDevice: true,
-          lanIp: _localHostRunning ? '127.0.0.1' : null,
-          directPort: 19820,
-          fromLan: _localHostRunning,
-        );
-      } else if (!self.isThisDevice) {
-        merged[_localDeviceId] = AccountDevice(
-          deviceId: self.deviceId,
-          deviceName: self.deviceName,
-          category: self.category,
-          platform: self.platform,
-          online: true,
-          hostOnline: self.hostOnline || _localHostRunning,
-          isThisDevice: true,
-          lanIp: self.lanIp,
-          directPort: self.directPort,
-          width: self.width,
-          height: self.height,
-          maxFps: self.maxFps,
-          fromLan: self.fromLan,
-          fromCloud: self.fromCloud,
-        );
-      }
+    // 3. 无论是否登录账号，始终将“本机”展示在全部设备首位（带真实设备名、设备 ID、系统型号与本机标签）
+    final id = _localIdentity;
+    if (id != null) {
+      final self = merged[id.deviceId];
+      merged[id.deviceId] = AccountDevice(
+        deviceId: id.deviceId,
+        deviceName: id.deviceName,
+        category: id.category,
+        platform: id.platform,
+        online: true,
+        hostOnline: (self?.hostOnline ?? false) || _localHostRunning,
+        isThisDevice: true,
+        modelLabel: id.modelLabel,
+        osLabel: id.osLabel,
+        lanIp: self?.lanIp ?? id.lanIp ?? (_localHostRunning ? '127.0.0.1' : null),
+        directPort: self?.directPort ?? 19820,
+        width: self?.width ?? 2560,
+        height: self?.height ?? 1440,
+        maxFps: self?.maxFps ?? 120,
+        fromLan: (self?.fromLan ?? false) || _localHostRunning,
+        fromCloud: self?.fromCloud ?? false,
+      );
     }
 
     final list = merged.values.toList();
@@ -405,10 +405,12 @@ class AccountDiscoveryService extends ChangeNotifier {
 
   Future<bool> _isLocalHostPortListening() async {
     try {
-      final socket = await Socket.connect(
-        InternetAddress.loopbackIPv4,
-        19820,
-        timeout: const Duration(milliseconds: 250),
+      final socket = await Zone.root.run(
+        () => Socket.connect(
+          InternetAddress.loopbackIPv4,
+          19820,
+          timeout: const Duration(milliseconds: 250),
+        ),
       );
       socket.destroy();
       return true;
@@ -513,7 +515,7 @@ class AccountDiscoveryService extends ChangeNotifier {
       platform: msg['platform'] as String? ?? 'windows',
       online: true,
       hostOnline: true,
-      isThisDevice: deviceId == _localDeviceId,
+      isThisDevice: deviceId == localDeviceId,
       lanIp: ip,
       directPort: (msg['port'] as num?)?.toInt() ?? 19820,
       width: (msg['width'] as num?)?.toInt() ?? 2560,
@@ -584,8 +586,8 @@ class AccountDiscoveryService extends ChangeNotifier {
       _cloudWs!.sink.add(jsonEncode({
         'type': 'account_login',
         'token': s.token,
-        'deviceId': _localDeviceId,
-        'deviceName': _localDeviceName,
+        'deviceId': localDeviceId,
+        'deviceName': localDeviceName,
         'category': _localCategory() == DeviceCategory.computer
             ? 'computer'
             : 'mobile',
@@ -617,31 +619,21 @@ class AccountDiscoveryService extends ChangeNotifier {
     _cloudConnected = false;
   }
 
-  String _detectLocalDeviceName() {
-    if (kIsWeb) return 'Web 浏览器';
-    if (Platform.isWindows) {
-      return Platform.environment['COMPUTERNAME'] ?? Platform.localHostname;
-    }
-    if (Platform.isIOS) return 'iPhone / iPad';
-    return Platform.localHostname;
-  }
+  DeviceCategory _localCategory() =>
+      _localIdentity?.category ??
+      ((Platform.isIOS || Platform.isAndroid)
+          ? DeviceCategory.mobile
+          : DeviceCategory.computer);
 
-  String _sanitizeDeviceId(String raw) {
-    final s = raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '-');
-    return s.isEmpty ? 'device-${DateTime.now().millisecondsSinceEpoch}' : s;
-  }
-
-  DeviceCategory _localCategory() {
-    if (Platform.isIOS || Platform.isAndroid) return DeviceCategory.mobile;
-    return DeviceCategory.computer;
-  }
-
-  String _localPlatform() {
-    if (Platform.isWindows) return 'windows';
-    if (Platform.isIOS) return 'ios';
-    if (Platform.isMacOS) return 'macos';
-    return Platform.operatingSystem;
-  }
+  String _localPlatform() =>
+      _localIdentity?.platform ??
+      (Platform.isWindows
+          ? 'windows'
+          : Platform.isIOS
+              ? 'ios'
+              : Platform.isMacOS
+                  ? 'macos'
+                  : Platform.operatingSystem);
 
   void _safeNotify() {
     if (!_disposed) notifyListeners();

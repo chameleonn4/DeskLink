@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:desklink_client/main.dart';
 import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
+import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 import 'package:desklink_client/ui/tactile_button.dart';
 
@@ -72,6 +73,21 @@ void main() {
     expect(s1.accountSecretHash, s2.accountSecretHash);
   });
 
+  test('Apple 设备机型标识符精准映射验证', () {
+    expect(
+      DeviceIdentityService.mapAppleMachineIdentifier('iPad14,10'),
+      'iPad Air (13 英寸, M2)',
+    );
+    expect(
+      DeviceIdentityService.mapAppleMachineIdentifier('iPhone14,3'),
+      'iPhone 13 Pro Max',
+    );
+    expect(
+      DeviceIdentityService.sanitizeDeviceId('CHINAMI-436NCAU'),
+      'chinami-436ncau',
+    );
+  });
+
   testWidgets('五层级拟物触感按钮均能正常渲染并响应点击', (WidgetTester tester) async {
     var tapped = 0;
     await tester.pumpWidget(
@@ -96,12 +112,15 @@ void main() {
     expect(tapped, 3);
   });
 
-  testWidgets('DeskLinkApp 正常渲染账号与全部设备首页且保持高对比度文字语义色',
+  testWidgets('DeskLinkApp 正常渲染账号、本机信息与全部设备首页且保持高对比度文字语义色',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const DeskLinkApp());
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     expect(find.text('全部设备'), findsWidgets);
+    expect(find.text('本机'), findsWidgets);
     expect(find.text('登录账号开启自动发现'), findsOneWidget);
 
     final ctx = tester.element(find.text('全部设备').first);
