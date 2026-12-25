@@ -112,6 +112,34 @@ void main() {
     expect(tapped, 3);
   });
 
+  testWidgets('拟物下拉菜单 TactilePopupMenu 可展开并切换选项', (WidgetTester tester) async {
+    var selected = DisplayAspectMode.auto;
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Center(
+            child: StatefulBuilder(
+              builder: (ctx, setState) => TactilePopupMenu<DisplayAspectMode>(
+                value: selected,
+                options: [
+                  for (final m in DisplayAspectMode.values)
+                    TactileMenuOption(value: m, label: m.label),
+                ],
+                onChanged: (v) => setState(() => selected = v),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('自动匹配本机屏幕'));
+    await tester.pumpAndSettle();
+    expect(find.text('16:9 宽屏'), findsOneWidget);
+    await tester.tap(find.text('16:9 宽屏'));
+    await tester.pumpAndSettle();
+    expect(selected, DisplayAspectMode.ratio16x9);
+  });
+
   testWidgets('DeskLinkApp 正常渲染账号、本机信息与全部设备首页且保持高对比度文字语义色',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});

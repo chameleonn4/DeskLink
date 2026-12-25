@@ -36,6 +36,7 @@ class _HomePageState extends State<HomePage> {
   _WorkspaceSection _section = _WorkspaceSection.allDevices;
   bool _loading = true;
   String? _hostToggleNotice;
+  String? _autostartNotice;
 
   @override
   void initState() {
@@ -1387,16 +1388,19 @@ class _HomePageState extends State<HomePage> {
               backgroundColor: AppleTokens.bgCell(context),
               title: Text('默认屏幕比例', style: titleStyle),
               subtitle: Text(_prefs.defaultAspectMode.label, style: subStyle),
-              trailing: TactileButton(
-                variant: TactileButtonVariant.tertiary,
-                size: TactileButtonSize.compact,
-                label: _prefs.defaultAspectMode.shortLabel,
-                onPressed: () {
-                  final all = DisplayAspectMode.values;
-                  final next = all[(all.indexOf(_prefs.defaultAspectMode) + 1) %
-                      all.length];
-                  _updatePrefs(_prefs.copyWith(defaultAspectMode: next));
-                },
+              trailing: TactilePopupMenu<DisplayAspectMode>(
+                value: _prefs.defaultAspectMode,
+                reduceTransparency: _prefs.reduceTransparency,
+                menuWidth: 224,
+                options: [
+                  for (final m in DisplayAspectMode.values)
+                    TactileMenuOption(
+                      value: m,
+                      label: m.label,
+                    ),
+                ],
+                onChanged: (next) =>
+                    _updatePrefs(_prefs.copyWith(defaultAspectMode: next)),
               ),
             ),
             CupertinoListTile(
@@ -1414,6 +1418,60 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+        if (Platform.isWindows)
+          CupertinoListSection.insetGrouped(
+            backgroundColor: AppleTokens.bgGrouped(context),
+            margin: const EdgeInsets.only(bottom: 18),
+            header: Text('启动与系统集成', style: headerStyle),
+            footer: Text(
+              _autostartNotice ??
+                  '默认关闭开机自启，完全由你自主选择。选择「管理员高权限自启」可支持远程操作 Windows UAC 管理员弹窗。',
+              style: footerStyle,
+            ),
+            children: [
+              CupertinoListTile(
+                backgroundColor: AppleTokens.bgCell(context),
+                title: Text('本机被控服务开机自启', style: titleStyle),
+                subtitle: Text(
+                  '当前状态：${_accountService.localAutostartMode.label}',
+                  style: subStyle,
+                ),
+                trailing: TactilePopupMenu<AutostartOption>(
+                  value: _accountService.localAutostartMode,
+                  reduceTransparency: _prefs.reduceTransparency,
+                  menuWidth: 256,
+                  options: const [
+                    TactileMenuOption(
+                      value: AutostartOption.disabled,
+                      label: '已关闭（默认）',
+                      subtitle: '不随系统自动启动',
+                    ),
+                    TactileMenuOption(
+                      value: AutostartOption.user,
+                      label: '普通用户登录自启',
+                      subtitle: '进入桌面后自动在后台上线',
+                    ),
+                    TactileMenuOption(
+                      value: AutostartOption.elevated,
+                      label: '管理员高权限自启',
+                      subtitle: '支持远程点击 UAC 管理员弹窗',
+                    ),
+                  ],
+                  onChanged: (next) async {
+                    final err =
+                        await _accountService.setLocalAutostartMode(next);
+                    if (!mounted) return;
+                    setState(() {
+                      _autostartNotice = err ??
+                          (next == AutostartOption.disabled
+                              ? '已关闭本机开机自启。'
+                              : '已更新本机开机自启为：${next.label}。');
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
         CupertinoListSection.insetGrouped(
           backgroundColor: AppleTokens.bgGrouped(context),
           margin: EdgeInsets.zero,

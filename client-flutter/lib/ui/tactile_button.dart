@@ -715,3 +715,219 @@ class _TactileInnerRimPainter extends CustomPainter {
         oldDelegate.bottomRimColor != bottomRimColor;
   }
 }
+
+class TactileMenuOption<T> {
+  const TactileMenuOption({
+    required this.value,
+    required this.label,
+    this.subtitle,
+  });
+
+  final T value;
+  final String label;
+  final String? subtitle;
+}
+
+/// 遵循 Apple HIG Pop-up Button 规范与 5 层级拟物手感的下拉选择菜单
+/// - 触发器：Secondary 凸起白键 + 上下双箭头图标
+/// - 下拉层：锚定在按钮正下方的 Regular Liquid Glass 菜单浮层，选中项带对勾标记
+class TactilePopupMenu<T> extends StatefulWidget {
+  const TactilePopupMenu({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    this.reduceTransparency = false,
+    this.menuWidth = 236,
+  });
+
+  final T value;
+  final List<TactileMenuOption<T>> options;
+  final ValueChanged<T> onChanged;
+  final bool reduceTransparency;
+  final double menuWidth;
+
+  @override
+  State<TactilePopupMenu<T>> createState() => _TactilePopupMenuState<T>();
+}
+
+class _TactilePopupMenuState<T> extends State<TactilePopupMenu<T>> {
+  final GlobalKey _anchorKey = GlobalKey();
+  OverlayEntry? _overlayEntry;
+
+  String get _currentLabel {
+    for (final opt in widget.options) {
+      if (opt.value == widget.value) return opt.label;
+    }
+    return widget.options.isNotEmpty ? widget.options.first.label : '';
+  }
+
+  void _closeMenu() {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+  }
+
+  void _openMenu() {
+    if (_overlayEntry != null) {
+      _closeMenu();
+      return;
+    }
+
+    final renderBox =
+        _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+
+    final overlay = Overlay.of(context);
+    final screenSize = MediaQuery.sizeOf(context);
+    final btnPos = renderBox.localToGlobal(Offset.zero);
+    final btnSize = renderBox.size;
+
+    final menuW = widget.menuWidth;
+    final estimatedH = (widget.options.length * 46.0 + 16.0).clamp(90.0, 340.0);
+
+    // 优先向右对齐按钮右边缘并向下展开，超出屏幕自动翻折
+    double left = (btnPos.dx + btnSize.width - menuW)
+        .clamp(12.0, (screenSize.width - menuW - 12.0).clamp(12.0, double.infinity));
+    final spaceBelow = screenSize.height - (btnPos.dy + btnSize.height) - 16;
+    final openUpward = spaceBelow < estimatedH && btnPos.dy > estimatedH;
+    final double top = openUpward
+        ? (btnPos.dy - estimatedH - 6).clamp(12.0, screenSize.height - 60)
+        : (btnPos.dy + btnSize.height + 6);
+
+    _overlayEntry = OverlayEntry(
+      builder: (ctx) {
+        return Stack(
+          children: [
+            // 点击空白区域关闭菜单
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeMenu,
+              ),
+            ),
+            Positioned(
+              left: left,
+              top: top,
+              width: menuW,
+              child: LiquidGlassSurface(
+                variant: LiquidGlassVariant.regular,
+                reduceTransparency: widget.reduceTransparency,
+                borderRadius: BorderRadius.circular(14),
+                padding: const EdgeInsets.all(6),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final opt in widget.options)
+                          _PopupMenuItemRow<T>(
+                            option: opt,
+                            selected: opt.value == widget.value,
+                            onTap: () {
+                              _closeMenu();
+                              widget.onChanged(opt.value);
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    overlay.insert(_overlayEntry!);
+  }
+
+  @override
+  void dispose() {
+    _closeMenu();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return KeyedSubtree(
+      key: _anchorKey,
+      child: TactileButton(
+        variant: TactileButtonVariant.secondary,
+        size: TactileButtonSize.compact,
+        label: _currentLabel,
+        trailingIcon: CupertinoIcons.chevron_up_chevron_down,
+        onPressed: _openMenu,
+      ),
+    );
+  }
+}
+
+class _PopupMenuItemRow<T> extends StatelessWidget {
+  const _PopupMenuItemRow({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final TactileMenuOption<T> option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return TactileButton(
+      variant: selected
+          ? TactileButtonVariant.tertiary
+          : TactileButtonVariant.ghost,
+      size: TactileButtonSize.compact,
+      expand: true,
+      borderRadius: 9,
+      onPressed: onTap,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 18,
+            child: selected
+                ? Icon(
+                    CupertinoIcons.checkmark,
+                    size: 14,
+                    color: AppleTokens.accentText(context),
+                  )
+                : null,
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  option.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: AppleTokens.label(context),
+                  ),
+                ),
+                if (option.subtitle != null && option.subtitle!.isNotEmpty)
+                  Text(
+                    option.subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: AppleTokens.label2(context),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

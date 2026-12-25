@@ -58,6 +58,9 @@ class AccountDiscoveryService extends ChangeNotifier {
   bool _localHostRunning = false;
   bool get localHostRunning => _localHostRunning;
 
+  AutostartOption _localAutostartMode = AutostartOption.disabled;
+  AutostartOption get localAutostartMode => _localAutostartMode;
+
   bool _disposed = false;
 
   Future<void> initialize() async {
@@ -83,7 +86,7 @@ class AccountDiscoveryService extends ChangeNotifier {
     }
     _safeNotify();
 
-    // 异步探测本地 19820 端口，不阻塞首帧渲染
+    // 异步探测本地 19820 端口与本机开机自启状态，不阻塞首帧渲染
     if (Platform.isWindows) {
       _isLocalHostPortListening().then((running) {
         if (!_disposed && running != _localHostRunning) {
@@ -91,6 +94,7 @@ class AccountDiscoveryService extends ChangeNotifier {
           _safeNotify();
         }
       });
+      refreshLocalAutostartMode();
     }
   }
 
@@ -467,6 +471,84 @@ class AccountDiscoveryService extends ChangeNotifier {
       await Process.run('taskkill', ['/F', '/IM', 'desklink-host.exe']);
     } catch (_) {
       // ignore if none running
+    }
+  }
+
+  /// 查询本机 Windows 计划任务 DeskLinkHostAutoStart 当前开机自启状态
+  Future<void> refreshLocalAutostartMode() async {
+    if (!Platform.isWindows) return;
+    try {
+      final res = await Zone.root.run(
+        () => Process.run(
+          'schtasks.exe',
+          ['/Query', '/TN', 'DeskLinkHostAutoStart', '/XML'],
+        ),
+      );
+      final AutostartOption detected;
+      if (res.exitCode != 0) {
+        detected = AutostartOption.disabled;
+      } else if (res.stdout.toString().contains('HighestAvailable')) {
+        detected = AutostartOption.elevated;
+      } else {
+        detected = AutostartOption.user;
+      }
+      if (!_disposed && detected != _localAutostartMode) {
+        _localAutostartMode = detected;
+        _safeNotify();
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  /// 在设置页直接切换本机 Windows 被控服务的开机自启状态（默认关闭，完全可选）
+  Future<String?> setLocalAutostartMode(AutostartOption mode) async {
+    if (!Platform.isWindows) return '仅 Windows 桌面端支持设置本机开机自启';
+    try {
+      if (mode == AutostartOption.disabled) {
+        await Process.run(
+          'schtasks.exe',
+          ['/Delete', '/TN', 'DeskLinkHostAutoStart', '/F'],
+        );
+        _localAutostartMode = AutostartOption.disabled;
+        _safeNotify();
+        return null;
+      }
+
+      final exePath = _locateLocalHostExe();
+      if (exePath == null) {
+        return '未找到 desklink-host.exe，请先编译 host-windows Release 版本';
+      }
+      final hostDir = File(exePath).parent.parent.parent;
+      final configFile =
+          '${hostDir.path}${Platform.pathSeparator}config.local.json';
+      final tr = '"$exePath" --config "$configFile"';
+
+      final args = <String>[
+        '/Create',
+        '/TN',
+        'DeskLinkHostAutoStart',
+        '/SC',
+        'ONLOGON',
+        '/TR',
+        tr,
+        '/F',
+      ];
+      if (mode == AutostartOption.elevated) {
+        args.addAll(['/RL', 'HIGHEST']);
+      }
+      final res = await Process.run('schtasks.exe', args);
+      if (res.exitCode != 0) {
+        final err = res.stderr.toString().trim();
+        return err.isEmpty
+            ? '设置失败（选择管理员高权限模式需要以管理员身份运行 DeskLink）'
+            : '设置失败：$err';
+      }
+      _localAutostartMode = mode;
+      _safeNotify();
+      return null;
+    } catch (e) {
+      return '配置开机自启失败：$e';
     }
   }
 
