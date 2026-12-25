@@ -132,6 +132,28 @@ class RemoteSessionController extends ChangeNotifier {
   bool _disposed = false;
   int _lastMouseMoveSentMs = 0;
 
+  void _diag(String line) {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    try {
+      final appData = Platform.environment['APPDATA'];
+      if (appData == null || appData.isEmpty) return;
+      final dir = Directory('$appData${Platform.pathSeparator}DeskLink');
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final file =
+          File('${dir.path}${Platform.pathSeparator}webrtc_diag.log');
+      final ts = DateTime.now().toIso8601String();
+      file.writeAsStringSync('[$ts] $line\n', mode: FileMode.append);
+    } catch (_) {
+      // 诊断日志静默容错，不影响主流程
+    }
+  }
+
+  static bool _isBlackholeCandidate(String cand) {
+    return cand.contains(' 198.18.') ||
+        cand.contains(' 198.19.') ||
+        cand.contains(' 169.254.');
+  }
+
   Future<void> _cleanupConnectionOnly() async {
     _remoteDescriptionSet = false;
     _pendingRemoteCandidates.clear();
@@ -158,6 +180,7 @@ class RemoteSessionController extends ChangeNotifier {
       _rendererReady = true;
     }
     _setPhase(SessionPhase.connectingSignaling, '正在连接信令服务...');
+    _diag('=== connect() target=${profile.targetDeviceId} url=${profile.serverUrl} mode=${profile.mode.name} ===');
 
     try {
       final uri = Uri.parse(profile.serverUrl.trim());
@@ -296,14 +319,12 @@ class RemoteSessionController extends ChangeNotifier {
     }
     _setPhase(SessionPhase.negotiatingWebRtc, '正在建立端到端加密音视频通道...');
 
-    final List<dynamic> iceRaw = profile.mode == ConnectionMode.direct
-        ? const <dynamic>[]
-        : ((msg['iceServers'] as List<dynamic>?) ??
-            const [
-              {
-                'urls': ['stun:stun.l.google.com:19302']
-              }
-            ]);
+    final List<dynamic> iceRaw = (msg['iceServers'] as List<dynamic>?) ??
+        const [
+          {
+            'urls': ['stun:stun.l.google.com:19302']
+          }
+        ];
 
     final configuration = <String, dynamic>{
       'iceServers': iceRaw,
@@ -314,19 +335,31 @@ class RemoteSessionController extends ChangeNotifier {
       _pc = await createPeerConnection(configuration);
 
       _pc!.onIceCandidate = (candidate) {
-        if (candidate.candidate == null || candidate.candidate!.isEmpty) return;
+        final candStr = candidate.candidate;
+        if (candStr == null || candStr.isEmpty) return;
+        // 过滤代理 TUN 黑洞网段与 Windows APIPA (169.254.x.x) 死网卡候选，防止干扰首轮 ICE 配对
+        if (_isBlackholeCandidate(candStr)) {
+          _diag('skip local cand: $candStr');
+          return;
+        }
+        _diag('send local cand: $candStr');
         _sendSignaling({
           'type': 'ice_candidate',
           'sessionId': _sessionId,
           'candidate': {
-            'candidate': candidate.candidate,
+            'candidate': candStr,
             'sdpMid': candidate.sdpMid,
             'sdpMLineIndex': candidate.sdpMLineIndex,
           },
         });
       };
 
+      _pc!.onIceConnectionState = (state) {
+        _diag('iceConnectionState=$state');
+      };
+
       _pc!.onTrack = (event) {
+        _diag('onTrack kind=${event.track.kind} streams=${event.streams.length}');
         if (event.track.kind == 'audio') {
           _remoteAudioTrack = event.track;
           _remoteAudioTrack!.enabled = _audioEnabled;
@@ -338,6 +371,7 @@ class RemoteSessionController extends ChangeNotifier {
       };
 
       _pc!.onConnectionState = (state) {
+        _diag('connectionState=$state');
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             _setPhase(SessionPhase.connected, '已连接');
@@ -395,10 +429,7 @@ class RemoteSessionController extends ChangeNotifier {
         _onFileMessage(message.text);
       };
 
-      final offer = await _pc!.createOffer({
-        'offerToReceiveVideo': true,
-        'offerToReceiveAudio': true,
-      });
+      final offer = await _pc!.createOffer();
       await _pc!.setLocalDescription(offer);
 
       _sendSignaling({
@@ -414,6 +445,11 @@ class RemoteSessionController extends ChangeNotifier {
   Future<void> _handleWebRtcAnswer(Map<String, dynamic> msg) async {
     final sdp = msg['sdp'] as String?;
     if (sdp == null || _pc == null) return;
+    final embeddedCands = sdp
+        .split('\n')
+        .where((l) => l.startsWith('a=candidate:'))
+        .toList();
+    _diag('recv answer: embeddedCandidates=${embeddedCands.length} ${embeddedCands.join(" | ")}');
     await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
     _remoteDescriptionSet = true;
 
@@ -423,8 +459,8 @@ class RemoteSessionController extends ChangeNotifier {
     for (final c in queued) {
       try {
         await _pc?.addCandidate(c);
-      } catch (_) {
-        // ignore individual stale candidate
+      } catch (e) {
+        _diag('flush queued cand err: $e');
       }
     }
   }
@@ -433,7 +469,8 @@ class RemoteSessionController extends ChangeNotifier {
     final cand = msg['candidate'] as Map<String, dynamic>?;
     if (cand == null || _pc == null) return;
     final candidateStr = cand['candidate'] as String? ?? '';
-    if (candidateStr.isEmpty) return;
+    if (candidateStr.isEmpty || _isBlackholeCandidate(candidateStr)) return;
+    _diag('recv remote cand (rdSet=$_remoteDescriptionSet): $candidateStr');
 
     final rtcCand = RTCIceCandidate(
       candidateStr,
@@ -447,8 +484,8 @@ class RemoteSessionController extends ChangeNotifier {
     }
     try {
       await _pc!.addCandidate(rtcCand);
-    } catch (_) {
-      // ignore
+    } catch (e) {
+      _diag('addCandidate err: $e');
     }
   }
 

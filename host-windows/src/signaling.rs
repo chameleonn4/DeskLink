@@ -129,11 +129,9 @@ async fn handle_direct_client(stream: TcpStream, config: Arc<HostConfig>) -> Res
                 }
 
                 let settings = parse_preferences(val.get("preferences"), &config);
-                // 局域网/回环/Tailscale 直连模式不走公网 STUN，彻底避开本机 TUN 代理污染首轮 ICE 配对
-                let direct_ice_servers = Vec::new();
                 match RtcSession::create(
                     session_id.clone(),
-                    direct_ice_servers.clone(),
+                    config.ice_servers.clone(),
                     config.ffmpeg_path.clone(),
                     settings,
                     out_tx.clone(),
@@ -146,7 +144,7 @@ async fn handle_direct_client(stream: TcpStream, config: Arc<HostConfig>) -> Res
                             "type": "session_ready",
                             "sessionId": session_id,
                             "role": "client",
-                            "iceServers": direct_ice_servers,
+                            "iceServers": config.ice_servers,
                         }));
                     }
                     Err(e) => {

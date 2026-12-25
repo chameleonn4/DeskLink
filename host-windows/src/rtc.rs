@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, watch, Mutex};
 use tracing::{error, info, warn};
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
@@ -122,9 +123,39 @@ impl RtcSession {
         let mut registry = Registry::new();
         registry = register_default_interceptors(registry, &mut media_engine)?;
 
+        // 净化 ICE 网卡与 IP：启用本机 127.0.0.1 回环候选，彻底屏蔽代理 TUN (198.18.x.x) 与 WSL/Hyper-V 黑洞虚拟网卡
+        let mut setting_engine = SettingEngine::default();
+        setting_engine.set_include_loopback_candidate(true);
+        setting_engine.set_interface_filter(Box::new(|iface_name: &str| {
+            let lower = iface_name.to_lowercase();
+            !(lower.contains("tun")
+                || lower.contains("clash")
+                || lower.contains("mihomo")
+                || lower.contains("wsl")
+                || lower.contains("vethernet")
+                || lower.contains("hyper-v")
+                || lower.contains("vmware")
+                || lower.contains("virtualbox")
+                || lower.contains("docker"))
+        }));
+        setting_engine.set_ip_filter(Box::new(|ip: std::net::IpAddr| match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                // 屏蔽代理 Fake-IP (198.18.0.0/15) 与链路本地 (169.254.0.0/16)
+                !(o[0] == 198 && (o[1] == 18 || o[1] == 19)) && !(o[0] == 169 && o[1] == 254)
+            }
+            std::net::IpAddr::V6(_) => false, // 仅使用 IPv4 避免双栈黑洞延迟
+        }));
+        setting_engine.set_ice_timeouts(
+            Some(Duration::from_secs(12)),
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(2)),
+        );
+
         let api = APIBuilder::new()
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
+            .with_setting_engine(setting_engine)
             .build();
 
         let rtc_ice_servers = ice_servers
@@ -327,10 +358,29 @@ impl RtcSession {
         }
 
         let answer = self.peer_connection.create_answer(None).await?;
+        let mut gather_complete = self.peer_connection.gathering_complete_promise().await;
         self.peer_connection
             .set_local_description(answer.clone())
             .await?;
-        Ok(answer.sdp)
+
+        // 等待最多 800ms 让本机干净的局域网/回环 ICE 候选直接内嵌进 Answer SDP，彻底消除首连竞态
+        let _ = tokio::time::timeout(Duration::from_millis(800), gather_complete.recv()).await;
+
+        let final_sdp = self
+            .peer_connection
+            .local_description()
+            .await
+            .map(|d| d.sdp)
+            .unwrap_or(answer.sdp);
+        let cand_count = final_sdp
+            .lines()
+            .filter(|l| l.starts_with("a=candidate:"))
+            .count();
+        info!(
+            "[RTC {}] Answer SDP 生成完毕，已内嵌 {cand_count} 条干净 ICE 候选",
+            self.session_id
+        );
+        Ok(final_sdp)
     }
 
     pub async fn add_ice_candidate(&self, cand_val: &Value) -> Result<()> {
@@ -339,7 +389,11 @@ impl RtcSession {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
-        if candidate.is_empty() {
+        if candidate.is_empty()
+            || candidate.contains(" 198.18.")
+            || candidate.contains(" 198.19.")
+            || candidate.contains(" 169.254.")
+        {
             return Ok(());
         }
         let sdp_mid = cand_val
@@ -696,5 +750,112 @@ impl RtcSession {
             let _ = cap_stop.send(true);
         }
         let _ = self.peer_connection.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
+    use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
+    use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+
+    #[tokio::test]
+    async fn test_real_webrtc_offer_answer_connects_first_try_without_tun_leak() {
+        // 创建干净的客户端 PeerConnection（带回环支持）
+        let mut me = MediaEngine::default();
+        me.register_default_codecs().unwrap();
+        let mut se = SettingEngine::default();
+        se.set_include_loopback_candidate(true);
+        se.set_ip_filter(Box::new(|ip| match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
+            }
+            _ => false,
+        }));
+        let api = APIBuilder::new()
+            .with_media_engine(me)
+            .with_setting_engine(se)
+            .build();
+        let client_pc = Arc::new(
+            api.new_peer_connection(RTCConfiguration::default())
+                .await
+                .unwrap(),
+        );
+        client_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        client_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Audio,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        let _dc = client_pc.create_data_channel("control", None).await.unwrap();
+
+        let (sig_tx, _sig_rx) = mpsc::unbounded_channel();
+        let host_session = RtcSession::create(
+            "test-first-try".into(),
+            vec![],
+            "ffmpeg".into(),
+            StreamSettings::default(),
+            sig_tx,
+        )
+        .await
+        .unwrap();
+
+        let offer = client_pc.create_offer(None).await.unwrap();
+        let mut client_gather = client_pc.gathering_complete_promise().await;
+        client_pc.set_local_description(offer).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_millis(800), client_gather.recv()).await;
+        let full_offer_sdp = client_pc.local_description().await.unwrap().sdp;
+
+        let answer_sdp = host_session.handle_offer(full_offer_sdp).await.unwrap();
+        assert!(
+            !answer_sdp.contains(" 198.18."),
+            "Answer SDP 不应包含代理 TUN 198.18.x.x 候选"
+        );
+        assert!(
+            answer_sdp.contains("a=candidate:"),
+            "Answer SDP 必须内嵌完整 ICE 候选"
+        );
+
+        let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
+        let connected_tx = Arc::new(std::sync::Mutex::new(Some(connected_tx)));
+        client_pc.on_peer_connection_state_change(Box::new(move |st| {
+            let tx_arc = Arc::clone(&connected_tx);
+            Box::pin(async move {
+                if st == RTCPeerConnectionState::Connected {
+                    if let Some(tx) = tx_arc.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+            })
+        }));
+
+        client_pc
+            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("WebRTC 必须在 5 秒内首次直连成功")
+            .unwrap();
+
+        host_session.shutdown().await;
+        let _ = client_pc.close().await;
     }
 }
