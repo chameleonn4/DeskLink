@@ -8,6 +8,8 @@ import 'package:desklink_client/models/host_profile.dart';
 import 'package:desklink_client/services/account_discovery_service.dart';
 import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
+import 'package:desklink_client/services/storage_service.dart';
+import 'package:desklink_client/theme/apple_tokens.dart';
 import 'package:desklink_client/ui/tactile_button.dart';
 
 void main() {
@@ -219,5 +221,54 @@ void main() {
       fromMesh: true,
     );
     expect(lanAndMesh.directWsUrl, 'ws://10.129.171.166:19820/ws');
+  });
+
+  testWidgets('主题配色支持奶油白 / 藏青亮粉 / 跟随系统三种纯文字物理按键即时切换与持久化',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    appThemeModeNotifier.value = AppThemeMode.system;
+
+    await tester.pumpWidget(const DeskLinkApp());
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    // 切到偏好设置
+    await tester.tap(find.text('控制与无障碍偏好'));
+    await tester.pumpAndSettle();
+
+    // 滚动到底部显示「主题配色」三种物理按键
+    await tester.scrollUntilVisible(
+      find.text('主题配色'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('奶油白'), findsOneWidget);
+    expect(find.text('藏青亮粉'), findsOneWidget);
+    expect(find.text('跟随系统'), findsOneWidget);
+
+    // 切换到「藏青亮粉」
+    await tester.tap(find.text('藏青亮粉'));
+    await tester.pumpAndSettle();
+    expect(appThemeModeNotifier.value, AppThemeMode.charcoalDark);
+    final ctxDark = tester.element(find.text('主题配色'));
+    expect(AppleTokens.isDark(ctxDark), isTrue);
+    expect(AppleTokens.bgGrouped(ctxDark), AppleTokens.bgGroupedDark);
+
+    // 切换到「奶油白」
+    await tester.tap(find.text('奶油白'));
+    await tester.pumpAndSettle();
+    expect(appThemeModeNotifier.value, AppThemeMode.oatmealLight);
+    final ctxLight = tester.element(find.text('主题配色'));
+    expect(AppleTokens.isDark(ctxLight), isFalse);
+    expect(AppleTokens.bgGrouped(ctxLight), AppleTokens.bgGroupedLight);
+
+    // 校验持久化保存
+    final loaded = await StorageService().loadPreferences();
+    expect(loaded.themeMode, AppThemeMode.oatmealLight);
+
+    // 恢复默认避免影响后续测试
+    appThemeModeNotifier.value = AppThemeMode.system;
   });
 }

@@ -320,19 +320,23 @@ class _TactileButtonState extends State<TactileButton> {
     switch (widget.variant) {
       case TactileButtonVariant.primary:
         if (isDark) {
-          // 深色下：精密高对比浅石板主键或深石板高光键
-          final top = _hovered
-              ? const Color(0xFF424754)
-              : const Color(0xFF363B46);
-          final bottom = _hovered
-              ? const Color(0xFF2B2F38)
-              : const Color(0xFF22262E);
+          // 藏青亮粉主题下：深海藏青高光主按键，选中态点缀一抹细腻亮粉高光边
+          final top = activeHighlight
+              ? (_hovered ? const Color(0xFF33527A) : const Color(0xFF2B476C))
+              : (_hovered ? const Color(0xFF2D486B) : const Color(0xFF233B59));
+          final bottom = activeHighlight
+              ? (_hovered ? const Color(0xFF243D5E) : const Color(0xFF1D3350))
+              : (_hovered ? const Color(0xFF1E3450) : const Color(0xFF172940));
           return _TactilePalette(
             top: top,
             bottom: bottom,
             fg: CupertinoColors.white,
-            border: const Color(0xFF14161B),
-            topHighlight: const Color(0x3DFFFFFF),
+            border: activeHighlight
+                ? const Color(0x99FF6EB4)
+                : const Color(0xFF0A1524),
+            topHighlight: activeHighlight
+                ? const Color(0x55FF9AD0)
+                : const Color(0x3DFFFFFF),
             bottomShade: const Color(0x55000000),
             pressedTopShadow: const Color(0x66000000),
             pressedBottomLight: const Color(0x1FFFFFFF),
@@ -358,19 +362,23 @@ class _TactileButtonState extends State<TactileButton> {
                   ],
           );
         } else {
-          // 浅色下：经典深石板碳灰实体按键（顶部比底部浅 ~7%）
+          // 奶油白主题下：经典焦黑实体主按键（顶部微暖炭黑 -> 底部深焦黑，呼应奶油白配焦黑质感）
           final top = _hovered
-              ? const Color(0xFF393F4A)
-              : const Color(0xFF2E333D);
+              ? const Color(0xFF342F2B)
+              : const Color(0xFF292522);
           final bottom = _hovered
-              ? const Color(0xFF242830)
-              : const Color(0xFF1B1E25);
+              ? const Color(0xFF211D1B)
+              : const Color(0xFF171412);
           return _TactilePalette(
             top: top,
             bottom: bottom,
-            fg: CupertinoColors.white,
-            border: const Color(0xFF111318),
-            topHighlight: const Color(0x36FFFFFF),
+            fg: const Color(0xFFFAF8F3),
+            border: activeHighlight
+                ? const Color(0xB8C96442)
+                : const Color(0xFF0F0D0C),
+            topHighlight: activeHighlight
+                ? const Color(0x52EB8C68)
+                : const Color(0x36FFFFFF),
             bottomShade: const Color(0x59000000),
             pressedTopShadow: const Color(0x73000000),
             pressedBottomLight: const Color(0x24FFFFFF),
@@ -400,16 +408,16 @@ class _TactileButtonState extends State<TactileButton> {
       case TactileButtonVariant.secondary:
         if (isDark) {
           final top = activeHighlight
-              ? const Color(0xFF3B4150)
-              : (_hovered ? const Color(0xFF34373E) : const Color(0xFF2C2E34));
+              ? const Color(0xFF2C486C)
+              : (_hovered ? const Color(0xFF264061) : const Color(0xFF1F3652));
           final bottom = activeHighlight
-              ? const Color(0xFF2B303C)
-              : (_hovered ? const Color(0xFF282A30) : const Color(0xFF222429));
+              ? const Color(0xFF203754)
+              : (_hovered ? const Color(0xFF1D324D) : const Color(0xFF172940));
           return _TactilePalette(
             top: top,
             bottom: bottom,
             fg: CupertinoColors.white,
-            border: const Color(0xFF15171B),
+            border: const Color(0xFF0B1726),
             topHighlight: const Color(0x28FFFFFF),
             bottomShade: const Color(0x45000000),
             pressedTopShadow: const Color(0x59000000),
@@ -436,18 +444,18 @@ class _TactileButtonState extends State<TactileButton> {
                   ],
           );
         } else {
-          // 凸起的精致白按键：顶部纯白 -> 底部浅灰白 + 清晰 1px 中性灰边 + 双层投影
+          // 凸起的奶油白按键：顶部柔润奶油白 -> 底部浅燕麦 + 清晰 1px 暖灰边 + 双层投影
           final top = _hovered
-              ? const Color(0xFFFFFFFF)
-              : const Color(0xFFFFFFFF);
+              ? const Color(0xFFFFFEFA)
+              : const Color(0xFFFDFBF7);
           final bottom = _hovered
-              ? const Color(0xFFF6F7F9)
-              : const Color(0xFFEFF1F5);
+              ? const Color(0xFFF6F1E8)
+              : const Color(0xFFF0EAE0);
           return _TactilePalette(
             top: top,
             bottom: bottom,
-            fg: const Color(0xFF1D2129),
-            border: const Color(0xFFCFD4DE),
+            fg: const Color(0xFF1C1917),
+            border: const Color(0xFFD4CCC0),
             topHighlight: const Color(0xE6FFFFFF),
             bottomShade: const Color(0x18000000),
             pressedTopShadow: const Color(0x26000000),
@@ -478,16 +486,16 @@ class _TactileButtonState extends State<TactileButton> {
       case TactileButtonVariant.tertiary:
         if (isDark) {
           final top = _hovered
-              ? const Color(0xFF2B2E35)
-              : const Color(0xFF24262C);
+              ? const Color(0xFF223A58)
+              : const Color(0xFF1B304A);
           final bottom = _hovered
-              ? const Color(0xFF22242A)
-              : const Color(0xFF1D1F24);
+              ? const Color(0xFF1A2F48)
+              : const Color(0xFF15253B);
           return _TactilePalette(
             top: top,
             bottom: bottom,
-            fg: const Color(0xFFE5E7EB),
-            border: const Color(0xFF353841),
+            fg: CupertinoColors.white,
+            border: const Color(0xFF2E496B),
             topHighlight: const Color(0x1CFFFFFF),
             bottomShade: const Color(0x38000000),
             pressedTopShadow: const Color(0x4D000000),
@@ -504,16 +512,16 @@ class _TactileButtonState extends State<TactileButton> {
           );
         } else {
           final top = _hovered
-              ? const Color(0xFFF1F3F7)
-              : const Color(0xFFEBEEF3);
+              ? const Color(0xFFF2EDE4)
+              : const Color(0xFFECE6DC);
           final bottom = _hovered
-              ? const Color(0xFFE6E9F0)
-              : const Color(0xFFDFE3EC);
+              ? const Color(0xFFE7E0D5)
+              : const Color(0xFFE0D9CC);
           return _TactilePalette(
             top: top,
             bottom: bottom,
-            fg: const Color(0xFF282D37),
-            border: const Color(0xFFCBCFD9),
+            fg: const Color(0xFF24201D),
+            border: const Color(0xFFCEC6B9),
             topHighlight: const Color(0xB3FFFFFF),
             bottomShade: const Color(0x14000000),
             pressedTopShadow: const Color(0x22000000),

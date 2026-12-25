@@ -3,6 +3,8 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
 
+import 'models/host_profile.dart';
+import 'services/storage_service.dart';
 import 'theme/apple_tokens.dart';
 import 'ui/home_page.dart';
 
@@ -11,8 +13,46 @@ void main() {
   runApp(const DeskLinkApp());
 }
 
-class DeskLinkApp extends StatelessWidget {
+class DeskLinkApp extends StatefulWidget {
   const DeskLinkApp({super.key});
+
+  @override
+  State<DeskLinkApp> createState() => _DeskLinkAppState();
+}
+
+class _DeskLinkAppState extends State<DeskLinkApp> with WidgetsBindingObserver {
+  final StorageService _storage = StorageService();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _loadInitialThemeMode();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (appThemeModeNotifier.value == AppThemeMode.system && mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _loadInitialThemeMode() async {
+    try {
+      final prefs = await _storage.loadPreferences();
+      if (appThemeModeNotifier.value != prefs.themeMode) {
+        appThemeModeNotifier.value = prefs.themeMode;
+      }
+    } catch (_) {
+      // ignore in test or fresh environments
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -20,57 +60,85 @@ class DeskLinkApp extends StatelessWidget {
     // iOS / iPadOS / macOS 遵循 Apple HIG 保持系统原生 SF Pro + PingFang SC
     final String? platformFont =
         Platform.isWindows ? AppleTokens.windowsFontFamily : null;
-    // 关键：必须显式保留 CupertinoColors.label 动态语义色，否则浅色模式下会丢失黑字回退成白字
-    final baseTextStyle = TextStyle(
-      fontFamily: platformFont,
-      fontFamilyFallback: AppleTokens.cjkFontFallback,
-      color: CupertinoColors.label,
-      letterSpacing: 0,
-    );
 
-    return CupertinoApp(
-      title: 'DeskLink',
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [
-        Locale('zh', 'CN'),
-        Locale('en', 'US'),
-      ],
-      localizationsDelegates: const [
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-      ],
-      theme: CupertinoThemeData(
-        primaryColor: AppleTokens.accentLight,
-        scaffoldBackgroundColor: CupertinoColors.systemGroupedBackground,
-        textTheme: CupertinoTextThemeData(
-          primaryColor: AppleTokens.accentLight,
-          textStyle: baseTextStyle.copyWith(fontSize: 15),
-          actionTextStyle: baseTextStyle.copyWith(
-            fontSize: 15,
-            color: AppleTokens.accentLight,
+    return ValueListenableBuilder<AppThemeMode>(
+      valueListenable: appThemeModeNotifier,
+      builder: (context, themeMode, _) {
+        final Brightness? explicitBrightness = switch (themeMode) {
+          AppThemeMode.oatmealLight => Brightness.light,
+          AppThemeMode.charcoalDark => Brightness.dark,
+          AppThemeMode.system => null,
+        };
+        final platformBrightness =
+            WidgetsBinding.instance.platformDispatcher.platformBrightness;
+        final isDark =
+            (explicitBrightness ?? platformBrightness) == Brightness.dark;
+
+        final labelColor =
+            isDark ? AppleTokens.labelDark : AppleTokens.labelLight;
+        final label2Color =
+            isDark ? AppleTokens.label2Dark : AppleTokens.label2Light;
+        final accentColor =
+            isDark ? AppleTokens.accentDark : AppleTokens.accentLight;
+        final scaffoldBg =
+            isDark ? AppleTokens.bgGroupedDark : AppleTokens.bgGroupedLight;
+
+        // 显式保留对应深浅色高对比语义字色，彻底杜绝浅色模式白字隐身或深色模式发灰问题
+        final baseTextStyle = TextStyle(
+          fontFamily: platformFont,
+          fontFamilyFallback: AppleTokens.cjkFontFallback,
+          color: labelColor,
+          letterSpacing: 0,
+        );
+
+        return CupertinoApp(
+          title: 'DeskLink',
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [
+            Locale('zh', 'CN'),
+            Locale('en', 'US'),
+          ],
+          localizationsDelegates: const [
+            GlobalCupertinoLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          theme: CupertinoThemeData(
+            brightness: explicitBrightness,
+            primaryColor: accentColor,
+            scaffoldBackgroundColor: scaffoldBg,
+            barBackgroundColor:
+                isDark ? AppleTokens.bgElevatedDark : AppleTokens.bgCellLight,
+            textTheme: CupertinoTextThemeData(
+              primaryColor: accentColor,
+              textStyle: baseTextStyle.copyWith(fontSize: 15),
+              actionTextStyle: baseTextStyle.copyWith(
+                fontSize: 15,
+                color: accentColor,
+              ),
+              navTitleTextStyle: baseTextStyle.copyWith(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+              ),
+              navLargeTitleTextStyle: baseTextStyle.copyWith(
+                fontSize: 32,
+                fontWeight: FontWeight.w700,
+              ),
+              navActionTextStyle: baseTextStyle.copyWith(
+                fontSize: 16,
+                color: accentColor,
+              ),
+              tabLabelTextStyle: baseTextStyle.copyWith(
+                fontSize: 11,
+                color: label2Color,
+              ),
+              pickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
+              dateTimePickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
+            ),
           ),
-          navTitleTextStyle: baseTextStyle.copyWith(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-          ),
-          navLargeTitleTextStyle: baseTextStyle.copyWith(
-            fontSize: 32,
-            fontWeight: FontWeight.w700,
-          ),
-          navActionTextStyle: baseTextStyle.copyWith(
-            fontSize: 16,
-            color: AppleTokens.accentLight,
-          ),
-          tabLabelTextStyle: baseTextStyle.copyWith(
-            fontSize: 11,
-            color: CupertinoColors.secondaryLabel,
-          ),
-          pickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
-          dateTimePickerTextStyle: baseTextStyle.copyWith(fontSize: 18),
-        ),
-      ),
-      home: const HomePage(),
+          home: const HomePage(),
+        );
+      },
     );
   }
 }

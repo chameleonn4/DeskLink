@@ -1,9 +1,14 @@
 import 'dart:ui';
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:flutter/widgets.dart';
+
+import '../models/host_profile.dart';
+
+/// 全局应用主题配色控制器：支持 Claude 式燕麦白 / 深灰黑 / 跟随系统三种模式即时切换
+final ValueNotifier<AppThemeMode> appThemeModeNotifier =
+    ValueNotifier<AppThemeMode>(AppThemeMode.system);
 
 /// 严格对齐 .agents/skills/apple-design/references/tokens.md 与 liquid-glass.md 的语义设计系统
-/// - 自动跟随系统浅色/深色模式（不提供冗余的应用内主题开关，遵循 dark-mode.md › Best practices）
+/// - 浅色采用 Claude 式温润燕麦白，深色采用低眩光深灰黑，并支持跟随系统自动切换
 /// - 所有文字与按钮对比度 >= 4.5:1
 class AppleTokens {
   AppleTokens._();
@@ -18,40 +23,41 @@ class AppleTokens {
     'Segoe UI',
   ];
 
-  // Accent & Action colors (Computed >= 4.5:1 with white text)
-  static const Color accentLight = Color(0xFF007AFF);
-  static const Color accentDark = Color(0xFF0A84FF);
-  static const Color accentFillLight = Color(0xFF0071EC);
-  static const Color accentFillDark = Color(0xFF0974DF);
-  static const Color accentTextLight = Color(0xFF0062CE);
-  static const Color accentTextDark = Color(0xFF3F9EFF);
+  // 浅色：Claude 奶油白 + 焦黑 + 暖橙点缀；深色：藏青 + 纯白 + 亮粉点缀（均满足 >= 4.5:1 高对比度）
+  static const Color accentLight = Color(0xFFC96442);
+  static const Color accentDark = Color(0xFFFF6EB4);
+  static const Color accentFillLight = Color(0xFFC25B38);
+  static const Color accentFillDark = Color(0xFFE03E86);
+  static const Color accentTextLight = Color(0xFFB54E2C);
+  static const Color accentTextDark = Color(0xFFFF79BA);
 
   // Destructive & Status colors
   static const Color redFillLight = Color(0xFFDE332A);
   static const Color redFillDark = Color(0xFFD83B31);
-  static const Color greenLight = Color(0xFF34C759);
-  static const Color greenDark = Color(0xFF30D158);
-  static const Color orangeLight = Color(0xFFFF9500);
-  static const Color orangeDark = Color(0xFFFF9F0A);
-  static const Color gray = Color(0xFF8E8E93);
+  static const Color greenLight = Color(0xFF2E9E5B);
+  static const Color greenDark = Color(0xFF34D399);
+  static const Color orangeLight = Color(0xFFD97757);
+  static const Color orangeDark = Color(0xFFFF79BA);
+  static const Color gray = Color(0xFF8E9AAF);
 
   // Semantic Labels (>= 4.5:1)
-  static const Color labelLight = Color(0xFF000000);
-  static const Color labelDark = Color(0xFFFFFFFF);
-  static const Color label2Light = Color(0xBA3C3C43); // 73%
-  static const Color label2Dark = Color(0x99EBEBF5);  // 60%
-  static const Color separatorLight = Color(0x4A3C3C43);
-  static const Color separatorDark = Color(0x99545458);
+  static const Color labelLight = Color(0xFF1C1917); // 深焦黑主文字（奶油白下 ~16:1）
+  static const Color labelDark = Color(0xFFFFFFFF);  // 纯净高对比白字（藏青底 ~14.7:1）
+  static const Color label2Light = Color(0xCC575049); // 暖焦灰次级文字（~6.3:1）
+  static const Color label2Dark = Color(0xC7D4E2F2);  // 冰白淡灰次级文字（~8.4:1）
+  static const Color separatorLight = Color(0x3D6E655A);
+  static const Color separatorDark = Color(0x4780A2C9);
 
   // Content-layer Surfaces (NO Liquid Glass on content layer!)
-  static const Color bgGroupedLight = Color(0xFFF2F2F7);
-  static const Color bgGroupedDark = Color(0xFF000000);
-  static const Color bgCellLight = Color(0xFFFFFFFF);
-  static const Color bgCellDark = Color(0xFF1C1C1E);
-  static const Color bgElevatedLight = Color(0xFFF2F2F7);
-  static const Color bgElevatedDark = Color(0xFF1C1C1E);
-  static const Color fill2Light = Color(0x1F787880);
-  static const Color fill2Dark = Color(0x3D787880);
+  // 奶油白 & 深藏青层次
+  static const Color bgGroupedLight = Color(0xFFF4F0E8); // 奶油燕麦白画布
+  static const Color bgGroupedDark = Color(0xFF0D1B2A);  // 经典深藏青画布
+  static const Color bgCellLight = Color(0xFFFAF8F3);    // 温润奶油白卡片
+  static const Color bgCellDark = Color(0xFF15263B);     // 沉稳藏青卡片
+  static const Color bgElevatedLight = Color(0xFFECE7DD);
+  static const Color bgElevatedDark = Color(0xFF1C324D);
+  static const Color fill2Light = Color(0x1C5A5044);
+  static const Color fill2Dark = Color(0x407CA0C7);
 
   // Spacing & Radii scale (tokens.md)
   static const double space4 = 4;
@@ -65,7 +71,7 @@ class AppleTokens {
   static const double radius22 = 22;
 
   static bool isDark(BuildContext context) =>
-      MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+      CupertinoTheme.brightnessOf(context) == Brightness.dark;
 
   static Color accentFill(BuildContext context) =>
       isDark(context) ? accentFillDark : accentFillLight;
@@ -158,8 +164,8 @@ class LiquidGlassSurface extends StatelessWidget {
       fillColor = const Color(0x66141416);
       borderColor = const Color(0x38FFFFFF);
     } else {
-      fillColor = isDark ? const Color(0xAD1E1E20) : const Color(0xB8FFFFFF);
-      borderColor = isDark ? const Color(0x26FFFFFF) : const Color(0x99FFFFFF);
+      fillColor = isDark ? const Color(0xCC122236) : const Color(0xD4FAF8F3);
+      borderColor = isDark ? const Color(0x33A8C7E8) : const Color(0xADFFFFFF);
     }
 
     return ClipRRect(

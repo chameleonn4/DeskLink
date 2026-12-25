@@ -12,6 +12,7 @@ class StorageService {
   static const _privacyPresetKey = 'desklink_privacy_preset';
   static const _blockLocalInputKey = 'desklink_privacy_block_local';
   static const _closeActionKey = 'desklink_close_action';
+  static const _themeModeKey = 'desklink_theme_mode';
 
   Future<List<HostProfile>> loadHosts() async {
     final prefs = await SharedPreferences.getInstance();
@@ -58,6 +59,7 @@ class StorageService {
           PrivacyPresetOption.fromId(prefs.getString(_privacyPresetKey)),
       defaultBlockLocalInput: prefs.getBool(_blockLocalInputKey) ?? true,
       closeAction: CloseActionMode.fromId(prefs.getString(_closeActionKey)),
+      themeMode: AppThemeMode.fromId(prefs.getString(_themeModeKey)),
     );
   }
 
@@ -72,5 +74,6 @@ class StorageService {
     await prefs.setString(_privacyPresetKey, p.defaultPrivacyPreset.id);
     await prefs.setBool(_blockLocalInputKey, p.defaultBlockLocalInput);
     await prefs.setString(_closeActionKey, p.closeAction.id);
+    await prefs.setString(_themeModeKey, p.themeMode.id);
   }
 }

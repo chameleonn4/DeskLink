@@ -358,6 +358,27 @@ enum CloseActionMode {
   }
 }
 
+enum AppThemeMode {
+  oatmealLight('oatmealLight', '奶油白', '奶油白底 · 焦黑文字 · 暖橙点缀'),
+  charcoalDark('navyPinkDark', '藏青亮粉', '藏青底色 · 纯白文字 · 亮粉点缀'),
+  system('system', '跟随系统', '自动跟随系统浅色与深色外观');
+
+  const AppThemeMode(this.id, this.label, this.description);
+  final String id;
+  final String label;
+  final String description;
+
+  static AppThemeMode fromId(String? id) {
+    if (id == 'charcoalDark' || id == 'navyPinkDark') {
+      return AppThemeMode.charcoalDark;
+    }
+    return AppThemeMode.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => AppThemeMode.system,
+    );
+  }
+}
+
 class AppPreferences {
   const AppPreferences({
     this.defaultTouchMode = TouchInputMode.trackpad,
@@ -369,6 +390,7 @@ class AppPreferences {
     this.defaultPrivacyPreset = PrivacyPresetOption.aurora,
     this.defaultBlockLocalInput = true,
     this.closeAction = CloseActionMode.minimizeToTray,
+    this.themeMode = AppThemeMode.system,
   });
 
   final TouchInputMode defaultTouchMode;
@@ -380,6 +402,7 @@ class AppPreferences {
   final PrivacyPresetOption defaultPrivacyPreset;
   final bool defaultBlockLocalInput;
   final CloseActionMode closeAction;
+  final AppThemeMode themeMode;
 
   AppPreferences copyWith({
     TouchInputMode? defaultTouchMode,
@@ -391,6 +414,7 @@ class AppPreferences {
     PrivacyPresetOption? defaultPrivacyPreset,
     bool? defaultBlockLocalInput,
     CloseActionMode? closeAction,
+    AppThemeMode? themeMode,
   }) {
     return AppPreferences(
       defaultTouchMode: defaultTouchMode ?? this.defaultTouchMode,
@@ -404,6 +428,7 @@ class AppPreferences {
       defaultBlockLocalInput:
           defaultBlockLocalInput ?? this.defaultBlockLocalInput,
       closeAction: closeAction ?? this.closeAction,
+      themeMode: themeMode ?? this.themeMode,
     );
   }
 }

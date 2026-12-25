@@ -72,6 +72,9 @@ class _HomePageState extends State<HomePage> {
       _prefs = prefs;
       _loading = false;
     });
+    if (appThemeModeNotifier.value != prefs.themeMode) {
+      appThemeModeNotifier.value = prefs.themeMode;
+    }
     // 异步同步给 Win32 原生窗口关闭拦截策略，不阻塞首帧渲染
     _syncWindowCloseAction(prefs.closeAction);
   }
@@ -119,7 +122,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _updatePrefs(AppPreferences next) async {
     final closeChanged = next.closeAction != _prefs.closeAction;
+    final themeChanged = next.themeMode != _prefs.themeMode;
     setState(() => _prefs = next);
+    if (themeChanged) {
+      appThemeModeNotifier.value = next.themeMode;
+    }
     await _storage.savePreferences(next);
     if (closeChanged) {
       await _syncWindowCloseAction(next.closeAction);
@@ -1740,6 +1747,7 @@ class _HomePageState extends State<HomePage> {
               ),
               trailing: CupertinoSwitch(
                 value: _prefs.mapCommandToControl,
+                activeTrackColor: AppleTokens.accentFill(context),
                 onChanged: (v) =>
                     _updatePrefs(_prefs.copyWith(mapCommandToControl: v)),
               ),
@@ -1783,6 +1791,7 @@ class _HomePageState extends State<HomePage> {
               ),
               trailing: CupertinoSwitch(
                 value: _prefs.defaultPrivacyEnabled,
+                activeTrackColor: AppleTokens.accentFill(context),
                 onChanged: (v) =>
                     _updatePrefs(_prefs.copyWith(defaultPrivacyEnabled: v)),
               ),
@@ -1877,15 +1886,48 @@ class _HomePageState extends State<HomePage> {
           margin: EdgeInsets.zero,
           header: Text('显示与无障碍', style: headerStyle),
           footer: Text(
-            '外观自动跟随系统浅色与深色模式。若希望节省电量或提升文字对比度，可开启降低透明度将悬浮控制条切换为实心表面。',
+            '支持奶油白（焦黑+暖橙点缀）、藏青亮粉（纯白+亮粉点缀）与跟随系统三种配色即时切换。若希望提升对比度或省电，可开启降低透明度将悬浮栏切换为实心表面。',
             style: footerStyle,
           ),
           children: [
             CupertinoListTile(
               backgroundColor: AppleTokens.bgCell(context),
+              title: Text('主题配色', style: titleStyle),
+              subtitle: Text(_prefs.themeMode.description, style: subStyle),
+              trailing: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _ThemeModeTactileKey(
+                    label: '奶油白',
+                    selected: _prefs.themeMode == AppThemeMode.oatmealLight,
+                    onPressed: () => _updatePrefs(
+                      _prefs.copyWith(themeMode: AppThemeMode.oatmealLight),
+                    ),
+                  ),
+                  _ThemeModeTactileKey(
+                    label: '藏青亮粉',
+                    selected: _prefs.themeMode == AppThemeMode.charcoalDark,
+                    onPressed: () => _updatePrefs(
+                      _prefs.copyWith(themeMode: AppThemeMode.charcoalDark),
+                    ),
+                  ),
+                  _ThemeModeTactileKey(
+                    label: '跟随系统',
+                    selected: _prefs.themeMode == AppThemeMode.system,
+                    onPressed: () => _updatePrefs(
+                      _prefs.copyWith(themeMode: AppThemeMode.system),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            CupertinoListTile(
+              backgroundColor: AppleTokens.bgCell(context),
               title: Text('降低透明度（实心悬浮栏）', style: titleStyle),
               trailing: CupertinoSwitch(
                 value: _prefs.reduceTransparency,
+                activeTrackColor: AppleTokens.accentFill(context),
                 onChanged: (v) =>
                     _updatePrefs(_prefs.copyWith(reduceTransparency: v)),
               ),
@@ -2454,7 +2496,7 @@ class _AppleFormField extends StatelessWidget {
               TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF2C2C2E) : CupertinoColors.white,
+            color: isDark ? const Color(0xFF1A2F48) : AppleTokens.bgCellLight,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: AppleTokens.separator(context),
@@ -2463,6 +2505,45 @@ class _AppleFormField extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 主题配色专用纯净物理拟物按键（无冗余图标：奶油白 / 藏青亮粉 / 跟随系统）
+class _ThemeModeTactileKey extends StatelessWidget {
+  const _ThemeModeTactileKey({
+    required this.label,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppleTokens.isDark(context);
+    final textColor = selected
+        ? (isDark ? CupertinoColors.white : const Color(0xFFFAF8F3))
+        : AppleTokens.label(context);
+
+    return TactileButton(
+      variant: selected
+          ? TactileButtonVariant.primary
+          : TactileButtonVariant.secondary,
+      size: TactileButtonSize.compact,
+      active: selected,
+      borderRadius: 10,
+      onPressed: onPressed,
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: textColor,
+        ),
+      ),
     );
   }
 }
