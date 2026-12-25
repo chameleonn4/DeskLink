@@ -651,7 +651,9 @@ class AccountDiscoveryService extends ChangeNotifier {
   }
 
   Future<void> _syncAccountFileForWindowsHost(AccountSession? sess) async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
     final appdata = Platform.environment['APPDATA'];
     if (appdata == null || appdata.isEmpty) return;
     final dir = Directory('$appdata\\DeskLink');

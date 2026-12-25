@@ -57,7 +57,14 @@ class _HomePageState extends State<HomePage> {
 
   void _onAccountUpdate() {
     if (!mounted) return;
-    // 若发现到了新的可远程控制的在线电脑且当前未选中特定设备，保持用户视图不跳走
+    if (!_accountService.isLoggedIn &&
+        _section == _WorkspaceSection.deviceDetail) {
+      setState(() {
+        _section = _WorkspaceSection.allDevices;
+        _selectedAccountDeviceId = null;
+      });
+      return;
+    }
     setState(() {});
   }
 
@@ -66,11 +73,17 @@ class _HomePageState extends State<HomePage> {
     final prefs = await _storage.loadPreferences();
     await _accountService.initialize();
     if (!mounted) return;
+    final shouldLandOnDeviceStage = _accountService.isLoggedIn &&
+        _accountService.computerDevices.isNotEmpty;
     setState(() {
       _manualHosts = hosts;
       _selectedManualHostId = hosts.isNotEmpty ? hosts.first.id : null;
       _prefs = prefs;
       _loading = false;
+      if (shouldLandOnDeviceStage) {
+        _selectedAccountDeviceId = null;
+        _section = _WorkspaceSection.deviceDetail;
+      }
     });
     if (appThemeModeNotifier.value != prefs.themeMode) {
       appThemeModeNotifier.value = prefs.themeMode;
@@ -310,13 +323,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _openAccountLogin() async {
-    await showCupertinoModalPopup<bool>(
+    final ok = await showCupertinoModalPopup<bool>(
       context: context,
       builder: (_) => AccountLoginSheet(
         accountService: _accountService,
         reduceTransparency: _prefs.reduceTransparency,
       ),
     );
+    if (!mounted) return;
+    if (ok == true &&
+        _accountService.isLoggedIn &&
+        _accountService.computerDevices.isNotEmpty) {
+      setState(() {
+        _selectedAccountDeviceId = null;
+        _section = _WorkspaceSection.deviceDetail;
+      });
+    }
   }
 
   Future<void> _openMeshPeersSheet() async {

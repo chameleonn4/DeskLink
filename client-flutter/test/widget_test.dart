@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -270,5 +271,30 @@ void main() {
 
     // 恢复默认避免影响后续测试
     appThemeModeNotifier.value = AppThemeMode.system;
+  });
+
+  testWidgets('已登录账号启动时默认第一眼进入设备大封面操作台（而非全部设备列表）',
+      (tester) async {
+    final sess = AccountSession(
+      username: 'baijiahe',
+      displayName: '白家赫',
+      accountSecretHash: AccountSession.deriveSecretHash('baijiahe', '123456'),
+    );
+    SharedPreferences.setMockInitialValues({
+      'desklink_account_session_v1': jsonEncode(sess.toJson()),
+    });
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const DeskLinkApp());
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    expect(find.text('文件传输'), findsOneWidget);
+    expect(find.text('观看模式'), findsOneWidget);
+    expect(find.text('隐私屏保'), findsOneWidget);
+    expect(find.text('登录 / 注册账号'), findsNothing);
   });
 }
