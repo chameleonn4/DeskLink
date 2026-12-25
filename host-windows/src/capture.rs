@@ -1,0 +1,436 @@
+use bytes::{BufMut, Bytes, BytesMut};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
+use tracing::{error, info, warn};
+
+#[derive(Debug, Clone)]
+pub struct StreamSettings {
+    pub display_id: usize,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub quality_preset: String, // "sharp_text" | "balanced" | "low_bandwidth"
+}
+
+impl Default for StreamSettings {
+    fn default() -> Self {
+        Self {
+            display_id: 0,
+            fps: 120,
+            bitrate_kbps: 24000,
+            quality_preset: "ultra_2k_120".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EncodedFrame {
+    pub data: Bytes,
+    #[allow(dead_code)]
+    pub is_keyframe: bool,
+    pub encoder_name: String,
+}
+
+/// 增量式 H.264 Annex-B Access Unit (AU) 切帧器
+/// 精确利用 SPS/PPS/AUD 与 VCL slice header `first_mb_in_slice == 0` 判定帧边界
+pub struct AnnexBAuSplitter {
+    buf: Vec<u8>,
+    current_au: BytesMut,
+    has_vcl: bool,
+    current_is_keyframe: bool,
+}
+
+impl AnnexBAuSplitter {
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(256 * 1024),
+            current_au: BytesMut::with_capacity(128 * 1024),
+            has_vcl: false,
+            current_is_keyframe: false,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<(Bytes, bool)>) {
+        self.buf.extend_from_slice(chunk);
+
+        let mut starts = find_start_codes(&self.buf);
+        if starts.len() < 2 {
+            return;
+        }
+
+        // 保留最后一个起始码之后未确认完整的数据
+        let last_pos = starts.pop().unwrap();
+        for idx in 0..starts.len() {
+            let nal_start = starts[idx];
+            let nal_end = if idx + 1 < starts.len() {
+                starts[idx + 1]
+            } else {
+                last_pos
+            };
+            let nal_with_sc = &self.buf[nal_start..nal_end];
+            Self::process_nal(
+                &mut self.current_au,
+                &mut self.has_vcl,
+                &mut self.current_is_keyframe,
+                nal_with_sc,
+                out,
+            );
+        }
+
+        self.buf.drain(..last_pos);
+    }
+
+    fn process_nal(
+        current_au: &mut BytesMut,
+        has_vcl: &mut bool,
+        current_is_keyframe: &mut bool,
+        nal_with_sc: &[u8],
+        out: &mut Vec<(Bytes, bool)>,
+    ) {
+        let sc_len = if nal_with_sc.starts_with(&[0, 0, 0, 1]) {
+            4
+        } else if nal_with_sc.starts_with(&[0, 0, 1]) {
+            3
+        } else {
+            return;
+        };
+
+        let nal = &nal_with_sc[sc_len..];
+        if nal.is_empty() {
+            return;
+        }
+
+        let nal_type = nal[0] & 0x1F;
+        let is_vcl = nal_type == 1 || nal_type == 5;
+        let is_first_mb_zero = is_vcl && nal.len() > 1 && (nal[1] & 0x80) != 0;
+        let starts_new_au = *has_vcl
+            && (matches!(nal_type, 6 | 7 | 8 | 9) || is_first_mb_zero);
+
+        if starts_new_au && !current_au.is_empty() {
+            let frame = current_au.split().freeze();
+            out.push((frame, *current_is_keyframe));
+            *has_vcl = false;
+            *current_is_keyframe = false;
+        }
+
+        // 统一规范化为 4 字节起始码，最大化 WebRTC 兼容性
+        current_au.put_slice(&[0, 0, 0, 1]);
+        current_au.put_slice(nal);
+
+        if is_vcl {
+            *has_vcl = true;
+            if nal_type == 5 {
+                *current_is_keyframe = true;
+            }
+        }
+    }
+}
+
+fn find_start_codes(data: &[u8]) -> Vec<usize> {
+    let mut positions = Vec::new();
+    let mut i = 0;
+    let len = data.len();
+    while i + 3 < len {
+        if data[i] == 0 && data[i + 1] == 0 {
+            if data[i + 2] == 1 {
+                positions.push(i);
+                i += 3;
+                continue;
+            } else if i + 3 < len && data[i + 2] == 0 && data[i + 3] == 1 {
+                positions.push(i);
+                i += 4;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    positions
+}
+
+/// 启动桌面抓屏与低延迟 H.264 硬件编码协程
+/// 优先使用 DXGI Desktop Duplication (ddagrab) + NVIDIA NVENC (h264_nvenc)
+/// 若环境不支持自动回退到 gdigrab + libx264 ultrafast
+pub fn spawn_capture_pipeline(
+    ffmpeg_path: String,
+    settings: StreamSettings,
+    frame_tx: mpsc::Sender<EncodedFrame>,
+    mut stop_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let backends = [
+            ("h264_nvenc_zerocopy", build_nvenc_zerocopy_args(&settings)),
+            ("h264_nvenc_fallback", build_nvenc_download_args(&settings)),
+            ("libx264_fallback", build_x264_args(&settings)),
+        ];
+
+        for (encoder_name, args) in backends {
+            if *stop_rx.borrow() {
+                break;
+            }
+            info!(
+                "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps",
+                settings.display_id, settings.fps, settings.bitrate_kbps
+            );
+
+            let mut cmd = Command::new(&ffmpeg_path);
+            cmd.args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("无法启动 FFmpeg ({ffmpeg_path}): {e}");
+                    continue;
+                }
+            };
+
+            let Some(mut stdout) = child.stdout.take() else {
+                continue;
+            };
+
+            if let Some(stderr) = child.stderr.take() {
+                let enc = encoder_name.to_string();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains("Error")
+                            || line.contains("error")
+                            || line.contains("Cannot")
+                            || line.contains("failed")
+                        {
+                            warn!("[ffmpeg/{enc}] {line}");
+                        }
+                    }
+                });
+            }
+
+            let mut splitter = AnnexBAuSplitter::new();
+            let mut read_buf = vec![0u8; 64 * 1024];
+            let mut out_frames = Vec::with_capacity(8);
+            let mut produced_any = false;
+
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            let _ = child.kill().await;
+                            return;
+                        }
+                    }
+                    read_res = stdout.read(&mut read_buf) => {
+                        match read_res {
+                            Ok(0) => {
+                                warn!("采集管线 [{encoder_name}] EOF 退出");
+                                break;
+                            }
+                            Ok(n) => {
+                                out_frames.clear();
+                                splitter.push(&read_buf[..n], &mut out_frames);
+                                for (data, is_keyframe) in out_frames.drain(..) {
+                                    produced_any = true;
+                                    let frame = EncodedFrame {
+                                        data,
+                                        is_keyframe,
+                                        encoder_name: encoder_name.to_string(),
+                                    };
+                                    // 若通道已满则丢弃最旧等待，避免积累延迟
+                                    if frame_tx.try_send(frame).is_err() && frame_tx.is_closed() {
+                                        let _ = child.kill().await;
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                error!("读取采集管线失败: {e}");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let _ = child.kill().await;
+            if produced_any {
+                // 已正常运行后退出，不再切回软编
+                break;
+            }
+            warn!("采集管线 [{encoder_name}] 未能产出帧，尝试回退方案...");
+        }
+    })
+}
+
+/// 纯 GPU D3D11 显存零拷贝管线（实测 RTX 5070 Ti 稳定 2560x1440 @ 120fps High Level 5.2 yuv420p）
+fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
+    let bitrate = format!("{}k", s.bitrate_kbps);
+    let bufsize = format!("{}k", (s.bitrate_kbps / 3).max(2000));
+    let gop = (s.fps * 2).to_string();
+    let filter = format!(
+        "ddagrab=output_idx={}:framerate={}:draw_mouse=1",
+        s.display_id, s.fps
+    );
+
+    let preset = match s.quality_preset.as_str() {
+        "sharp_60" | "sharp_text" => "p4",
+        "ultra_2k_120" => "p1",
+        "low_bandwidth" => "p1",
+        _ => "p2",
+    };
+
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-filter_complex".into(),
+        filter,
+        "-c:v".into(),
+        "h264_nvenc".into(),
+        "-preset".into(),
+        preset.into(),
+        "-tune".into(),
+        "ull".into(),
+        "-zerolatency".into(),
+        "1".into(),
+        "-rc".into(),
+        "cbr".into(),
+        "-b:v".into(),
+        bitrate.clone(),
+        "-maxrate".into(),
+        bitrate,
+        "-bufsize".into(),
+        bufsize,
+        "-g".into(),
+        gop,
+        "-bf".into(),
+        "0".into(),
+        "-forced-idr".into(),
+        "1".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-level".into(),
+        "5.2".into(),
+        "-f".into(),
+        "h264".into(),
+        "pipe:1".into(),
+    ]
+}
+
+/// 兼容回退管线（若多显卡/虚拟屏 D3D11 直通不兼容时经内存 NV12 送入 NVENC）
+fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
+    let bitrate = format!("{}k", s.bitrate_kbps);
+    let bufsize = format!("{}k", (s.bitrate_kbps / 3).max(2000));
+    let gop = (s.fps * 2).to_string();
+    let filter = format!(
+        "ddagrab=output_idx={}:framerate={}:draw_mouse=1,hwdownload,format=bgra,format=nv12",
+        s.display_id, s.fps
+    );
+
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-filter_complex".into(),
+        filter,
+        "-c:v".into(),
+        "h264_nvenc".into(),
+        "-preset".into(),
+        "p1".into(),
+        "-tune".into(),
+        "ull".into(),
+        "-zerolatency".into(),
+        "1".into(),
+        "-rc".into(),
+        "cbr".into(),
+        "-b:v".into(),
+        bitrate.clone(),
+        "-maxrate".into(),
+        bitrate,
+        "-bufsize".into(),
+        bufsize,
+        "-g".into(),
+        gop,
+        "-bf".into(),
+        "0".into(),
+        "-forced-idr".into(),
+        "1".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-level".into(),
+        "5.2".into(),
+        "-f".into(),
+        "h264".into(),
+        "pipe:1".into(),
+    ]
+}
+
+fn build_x264_args(s: &StreamSettings) -> Vec<String> {
+    let bitrate = format!("{}k", s.bitrate_kbps.min(6000));
+    let bufsize = format!("{}k", (s.bitrate_kbps.min(6000) / 2).max(1000));
+    let gop = (s.fps * 2).to_string();
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-f".into(),
+        "gdigrab".into(),
+        "-framerate".into(),
+        s.fps.to_string(),
+        "-draw_mouse".into(),
+        "1".into(),
+        "-i".into(),
+        "desktop".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-tune".into(),
+        "zerolatency".into(),
+        "-b:v".into(),
+        bitrate.clone(),
+        "-maxrate".into(),
+        bitrate,
+        "-bufsize".into(),
+        bufsize,
+        "-g".into(),
+        gop,
+        "-bf".into(),
+        "0".into(),
+        "-x264-params".into(),
+        "repeat-headers=1".into(),
+        "-f".into(),
+        "h264".into(),
+        "pipe:1".into(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_annexb_au_splitter_groups_sps_pps_idr_and_splits_p_frame() {
+        let mut splitter = AnnexBAuSplitter::new();
+        let mut stream = Vec::new();
+        // Frame 1: SPS + PPS + IDR (first_mb=0 => 0x88)
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1F]);
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80]);
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21]);
+        // Frame 2: P-frame (first_mb=0 => 0x9A)
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A, 0x01, 0x02]);
+        // Frame 3: P-frame (triggers flush of Frame 2 once Frame 3 NAL completes)
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A, 0x03, 0x04]);
+        // Trailing start code so Frame 3 NAL is complete and flushes Frame 2
+        stream.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A, 0x05, 0x06]);
+
+        let mut frames = Vec::new();
+        splitter.push(&stream, &mut frames);
+        assert_eq!(frames.len(), 2);
+        assert!(frames[0].1, "第一帧应识别为关键帧 (IDR)");
+        assert!(!frames[1].1, "第二帧应识别为普通 P 帧");
+    }
+}

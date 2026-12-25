@@ -1,0 +1,206 @@
+import 'dart:convert';
+
+enum ConnectionMode {
+  /// 局域网或 Tailscale / EasyTier 组网直连被控端内置信令 (`ws://<ip>:19820/ws`)
+  direct,
+
+  /// 通过自建公网信令服务器进行 P2P 打洞或 TURN 中继 (`ws://<vps>:19821/ws`)
+  relay,
+}
+
+enum TouchInputMode {
+  /// 触控板模式（单指滑动推光标、轻点左键、双指轻点右键、双指滚轮）
+  trackpad,
+
+  /// 直触模式（指哪点哪 + 双指捏合缩放）
+  directTouch,
+}
+
+enum QualityPreset {
+  ultra2k120('ultra_2k_120', '2K 120Hz 超清', '2K 120', 24000, 120),
+  balanced120('balanced_120', '2K 120Hz 流畅', '流畅 120', 16000, 120),
+  sharp60('sharp_60', '2K 60Hz 续航', '2K 60', 10000, 60),
+  lowBandwidth('low_bandwidth', '弱网省流', '省流', 4000, 30);
+
+  const QualityPreset(
+    this.id,
+    this.label,
+    this.shortLabel,
+    this.bitrateKbps,
+    this.fps,
+  );
+  final String id;
+  final String label;
+  final String shortLabel;
+  final int bitrateKbps;
+  final int fps;
+
+  static QualityPreset fromId(String? id) {
+    return QualityPreset.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => QualityPreset.ultra2k120,
+    );
+  }
+}
+
+class HostProfile {
+  HostProfile({
+    required this.id,
+    required this.name,
+    required this.mode,
+    required this.serverUrl,
+    required this.targetDeviceId,
+    required this.accessCode,
+    this.note = '',
+    this.qualityPreset = QualityPreset.ultra2k120,
+  });
+
+  final String id;
+  final String name;
+  final ConnectionMode mode;
+  final String serverUrl;
+  final String targetDeviceId;
+  final String accessCode;
+  final String note;
+  final QualityPreset qualityPreset;
+
+  HostProfile copyWith({
+    String? name,
+    ConnectionMode? mode,
+    String? serverUrl,
+    String? targetDeviceId,
+    String? accessCode,
+    String? note,
+    QualityPreset? qualityPreset,
+  }) {
+    return HostProfile(
+      id: id,
+      name: name ?? this.name,
+      mode: mode ?? this.mode,
+      serverUrl: serverUrl ?? this.serverUrl,
+      targetDeviceId: targetDeviceId ?? this.targetDeviceId,
+      accessCode: accessCode ?? this.accessCode,
+      note: note ?? this.note,
+      qualityPreset: qualityPreset ?? this.qualityPreset,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'mode': mode.name,
+        'serverUrl': serverUrl,
+        'targetDeviceId': targetDeviceId,
+        'accessCode': accessCode,
+        'note': note,
+        'qualityPreset': qualityPreset.id,
+      };
+
+  factory HostProfile.fromJson(Map<String, dynamic> map) {
+    return HostProfile(
+      id: map['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      name: map['name'] as String? ?? 'Windows 台式机',
+      mode: map['mode'] == ConnectionMode.relay.name
+          ? ConnectionMode.relay
+          : ConnectionMode.direct,
+      serverUrl: map['serverUrl'] as String? ?? 'ws://127.0.0.1:19820/ws',
+      targetDeviceId: map['targetDeviceId'] as String? ?? 'desktop-main',
+      accessCode: map['accessCode'] as String? ?? '',
+      note: map['note'] as String? ?? '',
+      qualityPreset: QualityPreset.fromId(map['qualityPreset'] as String?),
+    );
+  }
+
+  static String encodeList(List<HostProfile> list) =>
+      jsonEncode(list.map((e) => e.toJson()).toList());
+
+  static List<HostProfile> decodeList(String raw) {
+    final decoded = jsonDecode(raw) as List<dynamic>;
+    return decoded
+        .map((e) => HostProfile.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+}
+
+class RemoteDisplayInfo {
+  const RemoteDisplayInfo({
+    required this.id,
+    required this.name,
+    required this.width,
+    required this.height,
+    required this.primary,
+  });
+
+  final int id;
+  final String name;
+  final int width;
+  final int height;
+  final bool primary;
+
+  factory RemoteDisplayInfo.fromJson(Map<String, dynamic> map) {
+    return RemoteDisplayInfo(
+      id: (map['id'] as num?)?.toInt() ?? 0,
+      name: map['name'] as String? ?? '显示器',
+      width: (map['width'] as num?)?.toInt() ?? 1920,
+      height: (map['height'] as num?)?.toInt() ?? 1080,
+      primary: map['primary'] as bool? ?? false,
+    );
+  }
+}
+
+class HostTelemetry {
+  const HostTelemetry({
+    this.fps = 0,
+    this.bitrateKbps = 0,
+    this.encoder = '--',
+    this.width = 0,
+    this.height = 0,
+    this.displayId = 0,
+  });
+
+  final double fps;
+  final int bitrateKbps;
+  final String encoder;
+  final int width;
+  final int height;
+  final int displayId;
+
+  factory HostTelemetry.fromJson(Map<String, dynamic> map) {
+    return HostTelemetry(
+      fps: (map['fps'] as num?)?.toDouble() ?? 0,
+      bitrateKbps: (map['bitrateKbps'] as num?)?.toInt() ?? 0,
+      encoder: map['encoder'] as String? ?? '--',
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      displayId: (map['displayId'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AppPreferences {
+  const AppPreferences({
+    this.defaultTouchMode = TouchInputMode.trackpad,
+    this.mapCommandToControl = true,
+    this.reduceTransparency = false,
+    this.trackpadSensitivity = 1.4,
+  });
+
+  final TouchInputMode defaultTouchMode;
+  final bool mapCommandToControl;
+  final bool reduceTransparency;
+  final double trackpadSensitivity;
+
+  AppPreferences copyWith({
+    TouchInputMode? defaultTouchMode,
+    bool? mapCommandToControl,
+    bool? reduceTransparency,
+    double? trackpadSensitivity,
+  }) {
+    return AppPreferences(
+      defaultTouchMode: defaultTouchMode ?? this.defaultTouchMode,
+      mapCommandToControl: mapCommandToControl ?? this.mapCommandToControl,
+      reduceTransparency: reduceTransparency ?? this.reduceTransparency,
+      trackpadSensitivity: trackpadSensitivity ?? this.trackpadSensitivity,
+    );
+  }
+}

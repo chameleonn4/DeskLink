@@ -1,0 +1,37 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Rust (host-windows)
+**/target/
+**/*.rs.bk
+
+# Flutter / Dart (client-flutter)
+client-flutter/.dart_tool/
+client-flutter/.packages
+client-flutter/build/
+client-flutter/.flutter-plugins
+client-flutter/.flutter-plugins-dependencies
+client-flutter/windows/flutter/ephemeral/
+client-flutter/ios/Flutter/ephemeral/
+client-flutter/ios/Pods/
+client-flutter/ios/.symlinks/
+client-flutter/macos/Flutter/ephemeral/
+client-flutter/macos/Pods/
+client-flutter/macos/.symlinks/
+
+# Node.js (signaling-server)
+signaling-server/node_modules/
+signaling-server/.env
+*.log
+
+# Local secrets & runtime state
+*.key
+*.pem
+*.crt
+config.local.json

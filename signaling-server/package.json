@@ -1,0 +1,14 @@
+{
+  "name": "desklink-signaling-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeskLink 轻量级 WebRTC 信令服务器（支持 HMAC 挑战鉴权、P2P 打洞与 TURN 配置下发）",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/signaling.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

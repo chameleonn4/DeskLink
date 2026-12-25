@@ -1,0 +1,31 @@
+services:
+  signaling:
+    build: .
+    container_name: desklink-signaling
+    restart: unless-stopped
+    ports:
+      - "19821:19821"
+    environment:
+      PORT: "19821"
+      STUN_URLS: "stun:stun.l.google.com:19302,stun:stun.miwifi.com:3478"
+      # 若部署了下方 coturn，取消以下三行注释并替换为你的公网 IP 与密钥
+      # TURN_URL: "turn:YOUR_VPS_PUBLIC_IP:3478"
+      # TURN_USERNAME: "desklink"
+      # TURN_CREDENTIAL: "change_me_strong_secret"
+
+  # 可选：公网对称 NAT 兜底中继服务器（coturn）
+  # coturn:
+  #   image: coturn/coturn:latest
+  #   container_name: desklink-coturn
+  #   restart: unless-stopped
+  #   network_mode: host
+  #   command:
+  #     - "-n"
+  #     - "--log-file=stdout"
+  #     - "--realm=desklink.local"
+  #     - "--fingerprint"
+  #     - "--lt-cred-mech"
+  #     - "--user=desklink:change_me_strong_secret"
+  #     - "--listening-port=3478"
+  #     - "--min-port=49152"
+  #     - "--max-port=49300"

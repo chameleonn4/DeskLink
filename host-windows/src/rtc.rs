@@ -1,0 +1,386 @@
+use crate::capture::{spawn_capture_pipeline, EncodedFrame, StreamSettings};
+use crate::config::IceServerConfig;
+use crate::display::{enumerate_displays, DisplayInfo};
+use crate::input::{handle_input_event, InputEvent};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch, Mutex};
+use tracing::{error, info, warn};
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
+use webrtc::ice_transport::ice_server::RTCIceServer;
+use webrtc::interceptor::registry::Registry;
+use webrtc::media::Sample;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+use webrtc::track::track_local::TrackLocal;
+
+pub struct RtcSession {
+    pub session_id: String,
+    pub peer_connection: Arc<RTCPeerConnection>,
+    stop_tx: watch::Sender<bool>,
+    stream_settings: Arc<Mutex<StreamSettings>>,
+    ffmpeg_path: String,
+    video_track: Arc<TrackLocalStaticSample>,
+    capture_stop_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    active_display: Arc<Mutex<DisplayInfo>>,
+    control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum ControlCommand {
+    StreamConfig {
+        #[serde(rename = "displayId")]
+        display_id: Option<usize>,
+        #[serde(rename = "targetFps")]
+        target_fps: Option<u32>,
+        #[serde(rename = "targetBitrateKbps")]
+        target_bitrate_kbps: Option<u32>,
+        #[serde(rename = "qualityPreset")]
+        quality_preset: Option<String>,
+    },
+    RequestKeyframe,
+}
+
+impl RtcSession {
+    pub async fn create(
+        session_id: String,
+        ice_servers: Vec<IceServerConfig>,
+        ffmpeg_path: String,
+        initial_settings: StreamSettings,
+        signal_out_tx: mpsc::UnboundedSender<Value>,
+    ) -> Result<Arc<Self>> {
+        let mut media_engine = MediaEngine::default();
+        media_engine.register_default_codecs()?;
+
+        let mut registry = Registry::new();
+        registry = register_default_interceptors(registry, &mut media_engine)?;
+
+        let api = APIBuilder::new()
+            .with_media_engine(media_engine)
+            .with_interceptor_registry(registry)
+            .build();
+
+        let rtc_ice_servers = ice_servers
+            .into_iter()
+            .map(|s| RTCIceServer {
+                urls: s.urls,
+                username: s.username.unwrap_or_default(),
+                credential: s.credential.unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect();
+
+        let config = RTCConfiguration {
+            ice_servers: rtc_ice_servers,
+            ..Default::default()
+        };
+
+        let pc = Arc::new(api.new_peer_connection(config).await?);
+
+        let video_track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_H264.to_owned(),
+                clock_rate: 90000,
+                sdp_fmtp_line:
+                    "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                        .to_owned(),
+                ..Default::default()
+            },
+            "desklink-video".to_owned(),
+            "desklink-screen".to_owned(),
+        ));
+
+        let rtp_sender = pc
+            .add_track(Arc::clone(&video_track) as Arc<dyn TrackLocal + Send + Sync>)
+            .await?;
+
+        // 持续读取 RTCP 包以维持拥塞控制和 NACK/PLI 处理
+        tokio::spawn(async move {
+            let mut rtcp_buf = vec![0u8; 1500];
+            while let Ok((_, _)) = rtp_sender.read(&mut rtcp_buf).await {}
+        });
+
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        let displays = enumerate_displays();
+        let selected_display = displays
+            .get(initial_settings.display_id)
+            .cloned()
+            .unwrap_or_else(|| displays[0].clone());
+
+        let session = Arc::new(Self {
+            session_id: session_id.clone(),
+            peer_connection: Arc::clone(&pc),
+            stop_tx,
+            stream_settings: Arc::new(Mutex::new(initial_settings)),
+            ffmpeg_path,
+            video_track,
+            capture_stop_tx: Arc::new(Mutex::new(None)),
+            active_display: Arc::new(Mutex::new(selected_display)),
+            control_dc: Arc::new(Mutex::new(None)),
+        });
+
+        // 监听本地 ICE 候选并转发给对端
+        let sid_for_ice = session_id.clone();
+        let sig_for_ice = signal_out_tx.clone();
+        pc.on_ice_candidate(Box::new(move |cand| {
+            let sid = sid_for_ice.clone();
+            let tx = sig_for_ice.clone();
+            Box::pin(async move {
+                if let Some(c) = cand {
+                    if let Ok(init) = c.to_json() {
+                        let _ = tx.send(json!({
+                            "type": "ice_candidate",
+                            "sessionId": sid,
+                            "candidate": {
+                                "candidate": init.candidate,
+                                "sdpMid": init.sdp_mid,
+                                "sdpMLineIndex": init.sdp_mline_index,
+                            }
+                        }));
+                    }
+                }
+            })
+        }));
+
+        // 监听 PeerConnection 状态变化
+        let sess_for_state = Arc::clone(&session);
+        pc.on_peer_connection_state_change(Box::new(move |state| {
+            let sess = Arc::clone(&sess_for_state);
+            Box::pin(async move {
+                info!("[RTC {}] 连接状态变化: {state}", sess.session_id);
+                match state {
+                    RTCPeerConnectionState::Connected => {
+                        sess.start_or_restart_capture().await;
+                    }
+                    RTCPeerConnectionState::Disconnected
+                    | RTCPeerConnectionState::Failed
+                    | RTCPeerConnectionState::Closed => {
+                        sess.shutdown().await;
+                    }
+                    _ => {}
+                }
+            })
+        }));
+
+        // 监听客户端打开的 DataChannels (input-fast / control / file-transfer)
+        let sess_for_dc = Arc::clone(&session);
+        pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            let sess = Arc::clone(&sess_for_dc);
+            Box::pin(async move {
+                let label = dc.label().to_string();
+                info!("[RTC {}] 收到 DataChannel: {label}", sess.session_id);
+
+                if label == "control" {
+                    *sess.control_dc.lock().await = Some(Arc::clone(&dc));
+                }
+
+                let sess_msg = Arc::clone(&sess);
+                let label_msg = label.clone();
+                dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                    let sess_inner = Arc::clone(&sess_msg);
+                    let lbl = label_msg.clone();
+                    Box::pin(async move {
+                        if let Ok(text) = std::str::from_utf8(&msg.data) {
+                            sess_inner.handle_dc_message(&lbl, text).await;
+                        }
+                    })
+                }));
+            })
+        }));
+
+        Ok(session)
+    }
+
+    pub async fn handle_offer(&self, sdp: String) -> Result<String> {
+        let offer = RTCSessionDescription::offer(sdp)?;
+        self.peer_connection.set_remote_description(offer).await?;
+
+        let answer = self.peer_connection.create_answer(None).await?;
+        self.peer_connection
+            .set_local_description(answer.clone())
+            .await?;
+        Ok(answer.sdp)
+    }
+
+    pub async fn add_ice_candidate(&self, cand_val: &Value) -> Result<()> {
+        let candidate = cand_val
+            .get("candidate")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if candidate.is_empty() {
+            return Ok(());
+        }
+        let sdp_mid = cand_val
+            .get("sdpMid")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let sdp_mline_index = cand_val
+            .get("sdpMLineIndex")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u16);
+
+        self.peer_connection
+            .add_ice_candidate(RTCIceCandidateInit {
+                candidate,
+                sdp_mid,
+                sdp_mline_index,
+                username_fragment: None,
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_dc_message(&self, label: &str, text: &str) {
+        // 先尝试按键鼠输入事件解析
+        if let Ok(input_ev) = serde_json::from_str::<InputEvent>(text) {
+            let display = self.active_display.lock().await.clone();
+            // SendInput 属于微秒级同步 Win32 调用，直接执行保证极低输入延迟
+            handle_input_event(input_ev, &display);
+            return;
+        }
+
+        // 再尝试按控制指令解析
+        if label == "control" {
+            if let Ok(cmd) = serde_json::from_str::<ControlCommand>(text) {
+                match cmd {
+                    ControlCommand::StreamConfig {
+                        display_id,
+                        target_fps,
+                        target_bitrate_kbps,
+                        quality_preset,
+                    } => {
+                        {
+                            let mut s = self.stream_settings.lock().await;
+                            if let Some(id) = display_id {
+                                s.display_id = id;
+                                let displays = enumerate_displays();
+                                if let Some(d) = displays.get(id) {
+                                    *self.active_display.lock().await = d.clone();
+                                }
+                            }
+                            if let Some(fps) = target_fps {
+                                s.fps = fps.clamp(30, 240);
+                            }
+                            if let Some(br) = target_bitrate_kbps {
+                                s.bitrate_kbps = br.clamp(2000, 60000);
+                            }
+                            if let Some(p) = quality_preset {
+                                s.quality_preset = p;
+                            }
+                        }
+                        self.start_or_restart_capture().await;
+                    }
+                    ControlCommand::RequestKeyframe => {
+                        self.start_or_restart_capture().await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn start_or_restart_capture(&self) {
+        // 先停止旧采集管线
+        if let Some(prev_stop) = self.capture_stop_tx.lock().await.take() {
+            let _ = prev_stop.send(true);
+        }
+
+        let settings = self.stream_settings.lock().await.clone();
+        let (cap_stop_tx, cap_stop_rx) = watch::channel(false);
+        *self.capture_stop_tx.lock().await = Some(cap_stop_tx);
+
+        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(8);
+        let _cap_handle = spawn_capture_pipeline(
+            self.ffmpeg_path.clone(),
+            settings.clone(),
+            frame_tx,
+            cap_stop_rx,
+        );
+
+        let video_track = Arc::clone(&self.video_track);
+        let control_dc = Arc::clone(&self.control_dc);
+        let active_display = Arc::clone(&self.active_display);
+        let mut session_stop_rx = self.stop_tx.subscribe();
+        let frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
+
+        tokio::spawn(async move {
+            let mut frames_in_window: u32 = 0;
+            let mut bytes_in_window: usize = 0;
+            let mut last_stats_at = Instant::now();
+            let mut encoder_name: String;
+
+            loop {
+                tokio::select! {
+                    _ = session_stop_rx.changed() => {
+                        if *session_stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    maybe_frame = frame_rx.recv() => {
+                        let Some(frame) = maybe_frame else { break; };
+                        let frame_len = frame.data.len();
+                        encoder_name = frame.encoder_name;
+                        let sample = Sample {
+                            data: frame.data,
+                            duration: frame_duration,
+                            ..Default::default()
+                        };
+                        if let Err(e) = video_track.write_sample(&sample).await {
+                            warn!("写入 WebRTC 视频帧失败: {e}");
+                            break;
+                        }
+
+                        frames_in_window += 1;
+                        bytes_in_window += frame_len;
+
+                        let elapsed = last_stats_at.elapsed();
+                        if elapsed >= Duration::from_secs(1) {
+                            let fps = frames_in_window as f64 / elapsed.as_secs_f64();
+                            let bitrate_kbps = ((bytes_in_window as f64 * 8.0) / elapsed.as_secs_f64() / 1000.0) as u32;
+                            frames_in_window = 0;
+                            bytes_in_window = 0;
+                            last_stats_at = Instant::now();
+
+                            if let Some(dc) = control_dc.lock().await.as_ref() {
+                                let d = active_display.lock().await.clone();
+                                let stats_msg = json!({
+                                    "t": "host_stats",
+                                    "fps": (fps * 10.0).round() / 10.0,
+                                    "bitrateKbps": bitrate_kbps,
+                                    "encoder": encoder_name,
+                                    "width": d.width,
+                                    "height": d.height,
+                                    "displayId": d.id,
+                                });
+                                if let Err(e) = dc.send_text(stats_msg.to_string()).await {
+                                    error!("发送 host_stats 失败: {e}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop_tx.send(true);
+        if let Some(cap_stop) = self.capture_stop_tx.lock().await.take() {
+            let _ = cap_stop.send(true);
+        }
+        let _ = self.peer_connection.close().await;
+    }
+}

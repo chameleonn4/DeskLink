@@ -1,0 +1,223 @@
+# DeskLink 通信协议规范 v1.0
+
+本文档定义 `host-windows`（Rust）、`client-flutter`（Dart）与 `signaling-server`（Node.js）三端共同遵守的信令协议、鉴权流程与 WebRTC DataChannel 数据格式。
+
+---
+
+## 1. 连接模式
+
+DeskLink 支持两种完全兼容的信令接入方式，使用完全相同的 WebSocket JSON 协议：
+
+1. **直连模式（Direct Mode）**：客户端直接连接被控端内置信令端点 `ws://<host-lan-or-tailscale-ip>:19820/ws`。适用于局域网或 Tailscale / EasyTier 异地组网，零公网服务器依赖。
+2. **公网信令模式（Relay Signaling Mode）**：被控端与客户端均连接至自建 `signaling-server`（如 `wss://signal.example.com/ws`），通过 WebRTC ICE (STUN/TURN) 建立端到端 P2P 连接，极端对称 NAT 环境下自动回退 TURN 中继。
+
+---
+
+## 2. 信令协议（WebSocket JSON）
+
+每条消息均为 UTF-8 JSON 对象，必须包含 `type` 字段。
+
+### 2.1 设备注册（Host -> Signaling）
+```json
+{
+  "type": "register_host",
+  "deviceId": "desktop-main",
+  "deviceName": "我的 Windows 台式机",
+  "authSalt": "hex-16-bytes",
+  "authVerifier": "sha256(authSalt + ':' + accessCode)",
+  "capabilities": {
+    "videoCodecs": ["h264", "hevc"],
+    "audioCodecs": ["opus"],
+    "maxFps": 120,
+    "displays": [
+      { "id": 0, "name": "主显示器", "width": 2560, "height": 1440, "primary": true }
+    ]
+  },
+  "localAddresses": ["192.168.1.100", "100.64.0.12"]
+}
+```
+
+### 2.2 注册回执（Signaling -> Host）
+```json
+{
+  "type": "host_registered",
+  "deviceId": "desktop-main",
+  "iceServers": [
+    { "urls": ["stun:stun.l.google.com:19302"] }
+  ]
+}
+```
+
+### 2.3 客户端发起连接鉴权（Client -> Signaling -> Host）
+客户端先查询目标主机挑战信息（避免明文传输访问码）：
+```json
+{
+  "type": "request_challenge",
+  "targetDeviceId": "desktop-main",
+  "clientName": "iPad Air",
+  "clientPlatform": "ipados"
+}
+```
+
+服务端/主机返回一次性随机数 `nonce` 与主机 `authSalt`：
+```json
+{
+  "type": "challenge",
+  "sessionId": "uuid-v4",
+  "targetDeviceId": "desktop-main",
+  "authSalt": "hex-16-bytes",
+  "nonce": "hex-16-bytes",
+  "deviceName": "我的 Windows 台式机",
+  "capabilities": { "...": "..." },
+  "iceServers": [
+    { "urls": ["stun:stun.l.google.com:19302"] }
+  ]
+}
+```
+
+客户端计算证明 `proof = hmac_sha256(key = sha256(authSalt + ":" + accessCode), data = nonce)` 后发送会话请求：
+```json
+{
+  "type": "connect_session",
+  "sessionId": "uuid-v4",
+  "targetDeviceId": "desktop-main",
+  "proof": "hex-hmac-sha256",
+  "preferences": {
+    "preferredCodec": "h264",
+    "targetFps": 120,
+    "targetBitrateKbps": 24000,
+    "qualityPreset": "ultra_2k_120",
+    "displayId": 0
+  }
+}
+```
+
+鉴权成功后，服务端/主机向双方下发 `session_ready`：
+```json
+{
+  "type": "session_ready",
+  "sessionId": "uuid-v4",
+  "role": "client",
+  "iceServers": [
+    { "urls": ["stun:stun.l.google.com:19302"] }
+  ]
+}
+```
+
+### 2.4 WebRTC SDP 与 ICE 交换（双向转发）
+Host 主动创建 `offer`（或 Client 发起 `offer`，本协议规定 **Client 创建 DataChannels 后发送 `offer`，Host 回复 `answer`**，以兼容 `flutter_webrtc` 最佳初始化顺序）：
+```json
+{
+  "type": "webrtc_offer",
+  "sessionId": "uuid-v4",
+  "sdp": "v=0\r\n..."
+}
+```
+```json
+{
+  "type": "webrtc_answer",
+  "sessionId": "uuid-v4",
+  "sdp": "v=0\r\n..."
+}
+```
+```json
+{
+  "type": "ice_candidate",
+  "sessionId": "uuid-v4",
+  "candidate": {
+    "candidate": "candidate:...",
+    "sdpMid": "0",
+    "sdpMLineIndex": 0
+  }
+}
+```
+
+### 2.5 心跳与错误
+```json
+{ "type": "ping", "ts": 1735118000000 }
+{ "type": "pong", "ts": 1735118000000 }
+{ "type": "error", "code": "AUTH_FAILED", "message": "访问密码错误" }
+```
+
+---
+
+## 3. WebRTC 媒体与多路 DataChannel 规范
+
+建立 PeerConnection 后，固定创建三条独立职责的 DataChannel：
+
+| Channel 名称 | 有序性 | 重传策略 | 用途 |
+| :--- | :--- | :--- | :--- |
+| `input-fast` | `ordered: false` | `maxRetransmits: 0` | 高频鼠标绝对/相对移动事件（零队头阻塞） |
+| `control` | `ordered: true` | 可靠传输 | 鼠标按键、滚轮、键盘按键、组合键、画质/切屏/隐私屏指令、剪贴板文本、心跳统计 |
+| `file-transfer` | `ordered: true` | 可靠传输 | 文件目录浏览、分片上传/下载（阶段二启用） |
+
+### 3.1 `input-fast` 与 `control` 消息格式（JSON，阶段一清晰可调试，后续可平滑升级二进制）
+
+#### 鼠标绝对移动（直触模式 / 桌面窗口坐标映射）
+`x`、`y` 为 `[0.0, 1.0]` 归一化坐标，自动适配任意屏幕分辨率与缩放比例：
+```json
+{ "t": "mouse_abs", "x": 0.5231, "y": 0.4120 }
+```
+
+#### 鼠标相对移动（触控板模式 / 指针锁定模式）
+```json
+{ "t": "mouse_rel", "dx": 14, "dy": -6 }
+```
+
+#### 鼠标按键（`left` | `right` | `middle` | `x1` | `x2`）
+```json
+{ "t": "mouse_btn", "button": "left", "down": true }
+```
+
+#### 鼠标滚轮（`dx` 水平，`dy` 垂直，正值向上/向右）
+```json
+{ "t": "mouse_wheel", "dx": 0, "dy": -120 }
+```
+
+#### 键盘按键（统一使用 USB HID / DOM `code` 标准键码，避免不同语言布局错位）
+```json
+{
+  "t": "key",
+  "code": "KeyC",
+  "down": true,
+  "modifiers": { "ctrl": true, "shift": false, "alt": false, "meta": false }
+}
+```
+
+#### 快捷组合键指令（移动端一键触发）
+```json
+{ "t": "shortcut", "keys": ["ControlLeft", "AltLeft", "Delete"] }
+```
+
+#### 文本直接输入（用于移动端中文/系统输入法提交）
+```json
+{ "t": "text_input", "text": "你好世界" }
+```
+
+#### 会话与画质控制（Client -> Host）
+```json
+{
+  "t": "stream_config",
+  "displayId": 0,
+  "targetFps": 60,
+  "targetBitrateKbps": 8000,
+  "qualityPreset": "sharp_text"
+}
+```
+```json
+{ "t": "request_keyframe" }
+```
+
+#### 主机实时状态遥测（Host -> Client，每秒 1 次，用于 Clear Glass 性能 HUD）
+```json
+{
+  "t": "host_stats",
+  "fps": 60.0,
+  "encodeMs": 2.4,
+  "bitrateKbps": 7850,
+  "encoder": "h264_nvenc",
+  "width": 2560,
+  "height": 1440,
+  "displayId": 0
+}
+```
