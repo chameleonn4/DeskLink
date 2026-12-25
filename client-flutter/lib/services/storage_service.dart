@@ -7,6 +7,10 @@ class StorageService {
   static const _mapCmdKey = 'desklink_map_cmd_to_ctrl';
   static const _reduceTransKey = 'desklink_reduce_transparency';
   static const _sensitivityKey = 'desklink_trackpad_sensitivity';
+  static const _aspectModeKey = 'desklink_aspect_mode';
+  static const _privacyEnabledKey = 'desklink_privacy_default_enabled';
+  static const _privacyPresetKey = 'desklink_privacy_preset';
+  static const _blockLocalInputKey = 'desklink_privacy_block_local';
 
   Future<List<HostProfile>> loadHosts() async {
     final prefs = await SharedPreferences.getInstance();
@@ -46,6 +50,12 @@ class StorageService {
       mapCommandToControl: prefs.getBool(_mapCmdKey) ?? true,
       reduceTransparency: prefs.getBool(_reduceTransKey) ?? false,
       trackpadSensitivity: prefs.getDouble(_sensitivityKey) ?? 1.4,
+      defaultAspectMode:
+          DisplayAspectMode.fromId(prefs.getString(_aspectModeKey)),
+      defaultPrivacyEnabled: prefs.getBool(_privacyEnabledKey) ?? false,
+      defaultPrivacyPreset:
+          PrivacyPresetOption.fromId(prefs.getString(_privacyPresetKey)),
+      defaultBlockLocalInput: prefs.getBool(_blockLocalInputKey) ?? true,
     );
   }
 
@@ -55,5 +65,9 @@ class StorageService {
     await prefs.setBool(_mapCmdKey, p.mapCommandToControl);
     await prefs.setBool(_reduceTransKey, p.reduceTransparency);
     await prefs.setDouble(_sensitivityKey, p.trackpadSensitivity);
+    await prefs.setString(_aspectModeKey, p.defaultAspectMode.id);
+    await prefs.setBool(_privacyEnabledKey, p.defaultPrivacyEnabled);
+    await prefs.setString(_privacyPresetKey, p.defaultPrivacyPreset.id);
+    await prefs.setBool(_blockLocalInputKey, p.defaultBlockLocalInput);
   }
 }

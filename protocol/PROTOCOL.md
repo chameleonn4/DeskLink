@@ -233,6 +233,52 @@ Host 主动创建 `offer`（或 Client 发起 `offer`，本协议规定 **Client
 { "t": "clipboard_sync", "text": "复制的文本内容", "seq": 42 }
 ```
 
+#### 显示比例自适应与自定义设置（Client -> Host，`control` 通道，阶段三）
+`mode` 支持 `"auto"`（默认按客户端视口比例自动匹配）、`"native"`（保持台式机原生）、`"16:9"`、`"16:10"`、`"4:3"`、`"21:9"`；退出远控时 Host 自动恢复原始分辨率：
+```json
+{
+  "t": "display_aspect_config",
+  "mode": "auto",
+  "clientWidth": 2360,
+  "clientHeight": 1640,
+  "targetFps": 120
+}
+```
+
+#### 隐私屏保配置与自定义图片上传（Client -> Host，`control` 通道，阶段三）
+默认 `enabled: false`；无论是否开启，退出远控或断线时 Host 强制关闭隐私屏保并解除本地键鼠锁定。
+`preset` 支持 `"aurora"`（极光磨砂）、`"midnight"`（静谧深空）、`"away"`（离开休眠卡片）、`"black"`（纯黑息屏）、`"custom"`（用户本地上传图片）：
+```json
+{
+  "t": "privacy_config",
+  "enabled": true,
+  "preset": "aurora",
+  "blockLocalInput": true
+}
+```
+上传自定义隐私屏保图片（PNG/JPEG，Base64 编码，自动落盘并立即可用）：
+```json
+{
+  "t": "privacy_wallpaper_upload",
+  "name": "my_wallpaper.jpg",
+  "data": "<base64-image-bytes>"
+}
+```
+Host 实时回报当前隐私屏与显示比例状态：
+```json
+{
+  "t": "phase3_state",
+  "privacyEnabled": false,
+  "privacyPreset": "aurora",
+  "blockLocalInput": false,
+  "hasCustomWallpaper": true,
+  "aspectMode": "auto",
+  "activeWidth": 2560,
+  "activeHeight": 1440,
+  "autostartMode": "disabled"
+}
+```
+
 ---
 
 ### 3.2 `file-transfer` 独立文件传输通道协议（阶段二）

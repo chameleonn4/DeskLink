@@ -8,6 +8,7 @@ import '../models/host_profile.dart';
 import '../services/key_mapper.dart';
 import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
+import 'display_privacy_sheet.dart';
 import 'file_transfer_sheet.dart';
 
 class RemoteSessionPage extends StatefulWidget {
@@ -35,6 +36,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   bool _ctrlLatched = false;
   bool _altLatched = false;
   bool _shiftLatched = false;
+  bool _initialPhase3Applied = false;
 
   // 触控板手势状态
   Offset? _lastTrackpadPos;
@@ -56,7 +58,31 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   }
 
   void _onControllerUpdate() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_controller.phase == SessionPhase.connected && !_initialPhase3Applied) {
+      _initialPhase3Applied = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final size = MediaQuery.sizeOf(context);
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        if (widget.preferences.defaultAspectMode != DisplayAspectMode.native) {
+          _controller.applyDisplayAspect(
+            widget.preferences.defaultAspectMode,
+            clientWidth: (size.width * dpr).round(),
+            clientHeight: (size.height * dpr).round(),
+          );
+        }
+        // 隐私屏保默认关闭；仅当用户在偏好中显式启用默认开启时才激活
+        if (widget.preferences.defaultPrivacyEnabled) {
+          _controller.applyPrivacyConfig(
+            enabled: true,
+            preset: widget.preferences.defaultPrivacyPreset,
+            blockLocalInput: widget.preferences.defaultBlockLocalInput,
+          );
+        }
+      });
+    }
+    setState(() {});
   }
 
   @override
@@ -253,6 +279,19 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             child: const Text('发送'),
           ),
         ],
+      ),
+    );
+    _keyboardFocus.requestFocus();
+  }
+
+  Future<void> _openDisplayPrivacySheet() async {
+    final viewport = MediaQuery.sizeOf(context);
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (_) => DisplayPrivacySheet(
+        controller: _controller,
+        reduceTransparency: widget.preferences.reduceTransparency,
+        viewportSize: viewport,
       ),
     );
     _keyboardFocus.requestFocus();
@@ -780,6 +819,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
               icon: CupertinoIcons.folder,
               tooltip: '文件传输',
               onPressed: _openFileTransferSheet,
+            ),
+            _ToolbarIconButton(
+              icon: _controller.privacyEnabled
+                  ? CupertinoIcons.shield_fill
+                  : CupertinoIcons.shield,
+              tooltip: '显示比例与隐私屏保',
+              active: _controller.privacyEnabled,
+              onPressed: _openDisplayPrivacySheet,
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.textformat,

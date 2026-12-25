@@ -2,6 +2,9 @@ use crate::display::{virtual_desktop_bounds, DisplayInfo};
 use serde::Deserialize;
 use tracing::{debug, warn};
 
+/// 远程注入事件魔数标记，用于在隐私屏屏蔽本地物理键鼠时精准放行远控输入
+pub const DESKLINK_INPUT_EXTRA_INFO: usize = 0x444C_494E;
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum InputEvent {
@@ -94,7 +97,7 @@ fn send_mouse_abs(norm_x: f64, norm_y: f64, display: &DisplayInfo) {
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -115,7 +118,7 @@ fn send_mouse_rel(dx: i32, dy: i32) {
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -153,7 +156,7 @@ fn send_mouse_button(button: &str, down: bool) {
                 mouseData: data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -176,7 +179,7 @@ fn send_mouse_wheel(dx: i32, dy: i32) {
                     mouseData: dy as u32,
                     dwFlags: MOUSEEVENTF_WHEEL,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
                 },
             },
         });
@@ -191,7 +194,7 @@ fn send_mouse_wheel(dx: i32, dy: i32) {
                     mouseData: dx as u32,
                     dwFlags: MOUSEEVENTF_HWHEEL,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
                 },
             },
         });
@@ -228,7 +231,7 @@ fn send_key_code(code: &str, down: bool) {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
             },
         },
     };
@@ -251,7 +254,7 @@ fn send_unicode_text(text: &str) {
                     wScan: unit,
                     dwFlags: KEYEVENTF_UNICODE,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
                 },
             },
         });
@@ -263,7 +266,7 @@ fn send_unicode_text(text: &str) {
                     wScan: unit,
                     dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: DESKLINK_INPUT_EXTRA_INFO,
                 },
             },
         });

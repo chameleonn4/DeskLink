@@ -677,6 +677,45 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         CupertinoListSection.insetGrouped(
+          margin: const EdgeInsets.only(bottom: 18),
+          header: const Text('画面比例与隐私屏保'),
+          footer: const Text(
+            '隐私屏保默认关闭；即使在会话中开启了隐私屏保或更改了比例，退出远控后台式机也会自动恢复正常。',
+          ),
+          children: [
+            CupertinoListTile(
+              title: const Text('默认屏幕比例'),
+              subtitle: Text(_prefs.defaultAspectMode.label),
+              trailing: CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                color: AppleTokens.fill2(context),
+                onPressed: () {
+                  final all = DisplayAspectMode.values;
+                  final next = all[(all.indexOf(_prefs.defaultAspectMode) + 1) % all.length];
+                  _updatePrefs(_prefs.copyWith(defaultAspectMode: next));
+                },
+                child: Text(
+                  _prefs.defaultAspectMode.shortLabel,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppleTokens.accentText(context),
+                  ),
+                ),
+              ),
+            ),
+            CupertinoListTile(
+              title: const Text('连接时默认开启隐私屏保'),
+              subtitle: const Text('默认关闭，亦可在远控过程中随时切换与上传本地屏保图片'),
+              trailing: CupertinoSwitch(
+                value: _prefs.defaultPrivacyEnabled,
+                onChanged: (v) =>
+                    _updatePrefs(_prefs.copyWith(defaultPrivacyEnabled: v)),
+              ),
+            ),
+          ],
+        ),
+        CupertinoListSection.insetGrouped(
           margin: EdgeInsets.zero,
           header: const Text('显示与无障碍'),
           footer: const Text(

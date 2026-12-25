@@ -1,10 +1,13 @@
 mod audio;
+mod autostart;
 mod capture;
 mod clipboard;
 mod config;
 mod display;
+mod display_control;
 mod file_transfer;
 mod input;
+mod privacy;
 mod rtc;
 mod signaling;
 
@@ -34,6 +37,10 @@ struct Cli {
     /// 覆盖直连监听地址
     #[arg(long, env = "DESKLINK_LISTEN")]
     listen: Option<String>,
+
+    /// 可选开机自启管理（status | user | elevated | disable），设置后立即退出
+    #[arg(long)]
+    autostart: Option<String>,
 }
 
 #[cfg(windows)]
@@ -59,6 +66,29 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+
+    if let Some(ref mode_str) = cli.autostart {
+        if mode_str == "status" {
+            println!("当前开机自启模式: {}", autostart::query_autostart_mode().as_str());
+            return Ok(());
+        }
+        let mode = match mode_str.as_str() {
+            "user" => autostart::AutoStartMode::User,
+            "elevated" => autostart::AutoStartMode::Elevated,
+            "disable" | "disabled" => autostart::AutoStartMode::Disabled,
+            other => {
+                anyhow::bail!("无效的 --autostart 参数: {other}（可选: status | user | elevated | disable）");
+            }
+        };
+        let exe = std::env::current_exe()?.to_string_lossy().to_string();
+        let tr = format!("\"{exe}\" --config \"{}\"", cli.config.display());
+        match autostart::configure_autostart(mode, &tr) {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => anyhow::bail!(e),
+        }
+        return Ok(());
+    }
+
     let mut cfg = HostConfig::load_or_create(&cli.config)?;
 
     if let Some(code) = cli.access_code {
@@ -80,11 +110,12 @@ async fn main() -> Result<()> {
         .unwrap_or("19820");
 
     println!("============================================================");
-    println!("  DeskLink Windows Host v0.2.0 (2K 120Hz + 音频 + 剪贴板 + 文件)");
+    println!("  DeskLink Windows Host v0.3.0 (2K 120Hz · 音频 · 文件 · 隐私屏保)");
     println!("------------------------------------------------------------");
     println!("  设备 ID      : {}", cfg.device_id);
     println!("  设备名称     : {}", cfg.device_name);
     println!("  访问密码     : {}", cfg.access_code);
+    println!("  开机自启     : {} (可选，默认关闭)", autostart::query_autostart_mode().as_str());
     println!("  检测到显示器 :");
     for d in &displays {
         println!(

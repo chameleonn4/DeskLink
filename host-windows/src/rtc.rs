@@ -1,14 +1,19 @@
 use crate::audio::spawn_audio_pipeline;
+use crate::autostart::{configure_autostart, query_autostart_mode, AutoStartMode};
 use crate::capture::{spawn_capture_pipeline, EncodedFrame, StreamSettings};
 use crate::clipboard::{read_clipboard_text, text_hash, write_clipboard_text};
 use crate::config::IceServerConfig;
 use crate::display::{enumerate_displays, DisplayInfo};
+use crate::display_control::{AspectMode, DisplayAspectManager};
 use crate::file_transfer::FileTransferManager;
 use crate::input::{handle_input_event, InputEvent};
+use crate::privacy::{PrivacyPreset, PrivacyShieldManager};
 use anyhow::Result;
+use base64::Engine;
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +52,8 @@ pub struct RtcSession {
     last_clipboard_hash: Arc<Mutex<String>>,
     clipboard_started: AtomicBool,
     file_manager: Arc<FileTransferManager>,
+    aspect_manager: Arc<Mutex<DisplayAspectManager>>,
+    privacy: Arc<PrivacyShieldManager>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,7 +75,35 @@ enum ControlCommand {
     ClipboardSync {
         text: String,
     },
+    DisplayAspectConfig {
+        mode: String,
+        #[serde(rename = "clientWidth", default)]
+        client_width: u32,
+        #[serde(rename = "clientHeight", default)]
+        client_height: u32,
+        #[serde(rename = "targetFps", default = "default_120")]
+        target_fps: u32,
+    },
+    PrivacyConfig {
+        enabled: bool,
+        preset: String,
+        #[serde(rename = "blockLocalInput", default)]
+        block_local_input: bool,
+    },
+    PrivacyWallpaperUpload {
+        #[allow(dead_code)]
+        name: String,
+        data: String,
+    },
+    AutostartConfig {
+        mode: String,
+    },
+    RequestPhase3State,
     RequestKeyframe,
+}
+
+fn default_120() -> u32 {
+    120
 }
 
 impl RtcSession {
@@ -161,6 +196,11 @@ impl RtcSession {
             .map(|t| text_hash(&t))
             .unwrap_or_default();
 
+        let wallpaper_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("privacy_wallpaper.png")))
+            .unwrap_or_else(|| PathBuf::from("privacy_wallpaper.png"));
+
         let session = Arc::new(Self {
             session_id: session_id.clone(),
             peer_connection: Arc::clone(&pc),
@@ -177,6 +217,8 @@ impl RtcSession {
             last_clipboard_hash: Arc::new(Mutex::new(initial_clip_hash)),
             clipboard_started: AtomicBool::new(false),
             file_manager: Arc::new(FileTransferManager::new()),
+            aspect_manager: Arc::new(Mutex::new(DisplayAspectManager::new())),
+            privacy: Arc::new(PrivacyShieldManager::new(wallpaper_path)),
         });
 
         let sid_for_ice = session_id.clone();
@@ -211,6 +253,7 @@ impl RtcSession {
                         sess.start_or_restart_capture().await;
                         sess.ensure_audio_started();
                         sess.ensure_clipboard_watcher_started();
+                        sess.push_phase3_state().await;
                     }
                     RTCPeerConnectionState::Disconnected
                     | RTCPeerConnectionState::Failed
@@ -231,6 +274,13 @@ impl RtcSession {
 
                 if label == "control" {
                     *sess.control_dc.lock().await = Some(Arc::clone(&dc));
+                    let sess_init = Arc::clone(&sess);
+                    dc.on_open(Box::new(move || {
+                        let s = Arc::clone(&sess_init);
+                        Box::pin(async move {
+                            s.push_phase3_state().await;
+                        })
+                    }));
                 }
 
                 let sess_msg = Arc::clone(&sess);
@@ -296,6 +346,29 @@ impl RtcSession {
         Ok(())
     }
 
+    async fn push_phase3_state(&self) {
+        let Some(dc) = self.control_dc.lock().await.clone() else {
+            return;
+        };
+        let p = self.privacy.snapshot();
+        let d = self.active_display.lock().await.clone();
+        let aspect = self.aspect_manager.lock().await.current_mode().as_str();
+        let autostart = query_autostart_mode().as_str();
+
+        let payload = json!({
+            "t": "phase3_state",
+            "privacyEnabled": p.enabled,
+            "privacyPreset": p.preset.as_str(),
+            "blockLocalInput": p.block_local_input,
+            "hasCustomWallpaper": self.privacy.has_custom_wallpaper(),
+            "aspectMode": aspect,
+            "activeWidth": d.width,
+            "activeHeight": d.height,
+            "autostartMode": autostart,
+        });
+        let _ = dc.send_text(payload.to_string()).await;
+    }
+
     async fn handle_dc_message(&self, label: &str, text: &str) {
         if let Ok(input_ev) = serde_json::from_str::<InputEvent>(text) {
             let display = self.active_display.lock().await.clone();
@@ -347,6 +420,68 @@ impl RtcSession {
                                 text.chars().count()
                             );
                         }
+                    }
+                    ControlCommand::DisplayAspectConfig {
+                        mode,
+                        client_width,
+                        client_height,
+                        target_fps,
+                    } => {
+                        let aspect_mode = AspectMode::from_str_lossy(&mode);
+                        let changed = self.aspect_manager.lock().await.apply(
+                            aspect_mode,
+                            client_width,
+                            client_height,
+                            target_fps.clamp(60, 240),
+                        );
+                        if changed {
+                            // 等待 Windows 显示器模式稳定后刷新分辨率与抓屏管线
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            let displays = enumerate_displays();
+                            let active_id = self.stream_settings.lock().await.display_id;
+                            if let Some(d) = displays.get(active_id).or_else(|| displays.first()) {
+                                *self.active_display.lock().await = d.clone();
+                            }
+                            self.start_or_restart_capture().await;
+                        }
+                        self.push_phase3_state().await;
+                    }
+                    ControlCommand::PrivacyConfig {
+                        enabled,
+                        preset,
+                        block_local_input,
+                    } => {
+                        let parsed = PrivacyPreset::from_str_lossy(&preset);
+                        self.privacy.apply(enabled, parsed, block_local_input);
+                        self.push_phase3_state().await;
+                    }
+                    ControlCommand::PrivacyWallpaperUpload { data, .. } => {
+                        match base64::engine::general_purpose::STANDARD.decode(data) {
+                            Ok(bytes) => {
+                                if let Err(e) = self.privacy.save_custom_wallpaper(&bytes) {
+                                    warn!("保存自定义隐私屏保失败: {e}");
+                                }
+                            }
+                            Err(e) => warn!("隐私屏保图片 Base64 解码失败: {e}"),
+                        }
+                        self.push_phase3_state().await;
+                    }
+                    ControlCommand::AutostartConfig { mode } => {
+                        let target = match mode.as_str() {
+                            "user" => AutoStartMode::User,
+                            "elevated" => AutoStartMode::Elevated,
+                            _ => AutoStartMode::Disabled,
+                        };
+                        if let Ok(exe) = std::env::current_exe() {
+                            let tr = format!("\"{}\"", exe.display());
+                            if let Err(e) = configure_autostart(target, &tr) {
+                                warn!("远程修改开机自启失败: {e}");
+                            }
+                        }
+                        self.push_phase3_state().await;
+                    }
+                    ControlCommand::RequestPhase3State => {
+                        self.push_phase3_state().await;
                     }
                     ControlCommand::RequestKeyframe => {
                         self.start_or_restart_capture().await;
@@ -531,7 +666,10 @@ impl RtcSession {
         });
     }
 
+    /// 退出远控 / 断线时的铁律清理：无条件撤下隐私屏保、解除本地键鼠锁定并恢复原始分辨率！
     pub async fn shutdown(&self) {
+        self.privacy.disable_and_restore();
+        self.aspect_manager.lock().await.restore();
         let _ = self.stop_tx.send(true);
         if let Some(cap_stop) = self.capture_stop_tx.lock().await.take() {
             let _ = cap_stop.send(true);

@@ -85,6 +85,25 @@ class RemoteSessionController extends ChangeNotifier {
   bool _clipboardAutoSync = true;
   bool get clipboardAutoSync => _clipboardAutoSync;
 
+  // 阶段三状态：显示比例、自定义隐私屏保（默认关闭）、可选开机自启
+  DisplayAspectMode _aspectMode = DisplayAspectMode.auto;
+  DisplayAspectMode get aspectMode => _aspectMode;
+
+  bool _privacyEnabled = false;
+  bool get privacyEnabled => _privacyEnabled;
+
+  PrivacyPresetOption _privacyPreset = PrivacyPresetOption.aurora;
+  PrivacyPresetOption get privacyPreset => _privacyPreset;
+
+  bool _blockLocalInput = true;
+  bool get blockLocalInput => _blockLocalInput;
+
+  bool _hasCustomWallpaper = false;
+  bool get hasCustomWallpaper => _hasCustomWallpaper;
+
+  AutostartOption _autostartMode = AutostartOption.disabled;
+  AutostartOption get autostartMode => _autostartMode;
+
   HostTelemetry _telemetry = const HostTelemetry();
   HostTelemetry get telemetry => _telemetry;
 
@@ -358,10 +377,96 @@ class RemoteSessionController extends ChangeNotifier {
           await Clipboard.setData(ClipboardData(text: clipText));
           _showToast('已同步台式机剪贴板');
         }
+      } else if (t == 'phase3_state') {
+        _privacyEnabled = map['privacyEnabled'] as bool? ?? false;
+        _privacyPreset =
+            PrivacyPresetOption.fromId(map['privacyPreset'] as String?);
+        _blockLocalInput = map['blockLocalInput'] as bool? ?? false;
+        _hasCustomWallpaper = map['hasCustomWallpaper'] as bool? ?? false;
+        _aspectMode = DisplayAspectMode.fromId(map['aspectMode'] as String?);
+        _autostartMode =
+            AutostartOption.fromId(map['autostartMode'] as String?);
+        _safeNotify();
       }
     } catch (_) {
       // ignore
     }
+  }
+
+  // ============== 阶段三：比例选择、自定义隐私屏保与可选开机自启 ==============
+
+  void applyDisplayAspect(
+    DisplayAspectMode mode, {
+    int clientWidth = 0,
+    int clientHeight = 0,
+  }) {
+    _aspectMode = mode;
+    _sendOnControl({
+      't': 'display_aspect_config',
+      'mode': mode.id,
+      'clientWidth': clientWidth,
+      'clientHeight': clientHeight,
+      'targetFps': _qualityPreset.fps,
+    });
+    _showToast('显示比例已切换为：${mode.label}');
+    _safeNotify();
+  }
+
+  void applyPrivacyConfig({
+    required bool enabled,
+    PrivacyPresetOption? preset,
+    bool? blockLocalInput,
+  }) {
+    _privacyEnabled = enabled;
+    if (preset != null) _privacyPreset = preset;
+    if (blockLocalInput != null) _blockLocalInput = blockLocalInput;
+    _sendOnControl({
+      't': 'privacy_config',
+      'enabled': _privacyEnabled,
+      'preset': _privacyPreset.id,
+      'blockLocalInput': _blockLocalInput,
+    });
+    _showToast(_privacyEnabled
+        ? '已开启隐私屏保（${_privacyPreset.label}）'
+        : '已关闭隐私屏保，被控端恢复正常');
+    _safeNotify();
+  }
+
+  Future<void> uploadCustomPrivacyWallpaper(
+    String localPath,
+    String fileName,
+  ) async {
+    final file = File(localPath);
+    if (!await file.exists()) return;
+    final len = await file.length();
+    if (len > 10 * 1024 * 1024) {
+      _showToast('屏保图片请控制在 10 MB 以内');
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    _sendOnControl({
+      't': 'privacy_wallpaper_upload',
+      'name': fileName,
+      'data': base64Encode(bytes),
+    });
+    _hasCustomWallpaper = true;
+    _privacyPreset = PrivacyPresetOption.custom;
+    _showToast('自定义隐私屏保已上传：$fileName');
+    _safeNotify();
+  }
+
+  void applyAutostartMode(AutostartOption mode) {
+    _autostartMode = mode;
+    _sendOnControl({
+      't': 'autostart_config',
+      'mode': mode.id,
+    });
+    _showToast('台式机开机自启：${mode.label}');
+    _safeNotify();
+  }
+
+  void requestPhase3State() {
+    _sendOnControl({'t': 'request_phase3_state'});
   }
 
   // ============== 剪贴板自动同步 ==============

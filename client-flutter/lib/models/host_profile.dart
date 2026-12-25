@@ -241,30 +241,105 @@ class TransferTaskState {
       totalBytes <= 0 ? (completed ? 1.0 : 0.0) : (transferredBytes / totalBytes).clamp(0.0, 1.0);
 }
 
+enum DisplayAspectMode {
+  auto('auto', '自动匹配本机屏幕', '自动'),
+  native('native', '保持台式机原生', '原生'),
+  ratio16x9('16:9', '16:9 宽屏', '16:9'),
+  ratio16x10('16:10', '16:10 办公', '16:10'),
+  ratio4x3('4:3', '4:3 平板', '4:3'),
+  ratio21x9('21:9', '21:9 带鱼屏', '21:9');
+
+  const DisplayAspectMode(this.id, this.label, this.shortLabel);
+  final String id;
+  final String label;
+  final String shortLabel;
+
+  static DisplayAspectMode fromId(String? id) {
+    return DisplayAspectMode.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => DisplayAspectMode.auto,
+    );
+  }
+}
+
+enum PrivacyPresetOption {
+  aurora('aurora', '极光磨砂'),
+  midnight('midnight', '静谧深空'),
+  away('away', '离开休眠'),
+  black('black', '纯黑息屏'),
+  custom('custom', '自定义图片');
+
+  const PrivacyPresetOption(this.id, this.label);
+  final String id;
+  final String label;
+
+  static PrivacyPresetOption fromId(String? id) {
+    return PrivacyPresetOption.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => PrivacyPresetOption.aurora,
+    );
+  }
+}
+
+enum AutostartOption {
+  disabled('disabled', '已关闭'),
+  user('user', '普通自启'),
+  elevated('elevated', '高权限(UAC)');
+
+  const AutostartOption(this.id, this.label);
+  final String id;
+  final String label;
+
+  static AutostartOption fromId(String? id) {
+    return AutostartOption.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => AutostartOption.disabled,
+    );
+  }
+}
+
 class AppPreferences {
   const AppPreferences({
     this.defaultTouchMode = TouchInputMode.trackpad,
     this.mapCommandToControl = true,
     this.reduceTransparency = false,
     this.trackpadSensitivity = 1.4,
+    this.defaultAspectMode = DisplayAspectMode.auto,
+    this.defaultPrivacyEnabled = false,
+    this.defaultPrivacyPreset = PrivacyPresetOption.aurora,
+    this.defaultBlockLocalInput = true,
   });
 
   final TouchInputMode defaultTouchMode;
   final bool mapCommandToControl;
   final bool reduceTransparency;
   final double trackpadSensitivity;
+  final DisplayAspectMode defaultAspectMode;
+  final bool defaultPrivacyEnabled;
+  final PrivacyPresetOption defaultPrivacyPreset;
+  final bool defaultBlockLocalInput;
 
   AppPreferences copyWith({
     TouchInputMode? defaultTouchMode,
     bool? mapCommandToControl,
     bool? reduceTransparency,
     double? trackpadSensitivity,
+    DisplayAspectMode? defaultAspectMode,
+    bool? defaultPrivacyEnabled,
+    PrivacyPresetOption? defaultPrivacyPreset,
+    bool? defaultBlockLocalInput,
   }) {
     return AppPreferences(
       defaultTouchMode: defaultTouchMode ?? this.defaultTouchMode,
       mapCommandToControl: mapCommandToControl ?? this.mapCommandToControl,
       reduceTransparency: reduceTransparency ?? this.reduceTransparency,
       trackpadSensitivity: trackpadSensitivity ?? this.trackpadSensitivity,
+      defaultAspectMode: defaultAspectMode ?? this.defaultAspectMode,
+      defaultPrivacyEnabled:
+          defaultPrivacyEnabled ?? this.defaultPrivacyEnabled,
+      defaultPrivacyPreset: defaultPrivacyPreset ?? this.defaultPrivacyPreset,
+      defaultBlockLocalInput:
+          defaultBlockLocalInput ?? this.defaultBlockLocalInput,
     );
   }
 }

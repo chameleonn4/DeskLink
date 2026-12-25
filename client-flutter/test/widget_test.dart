@@ -47,6 +47,12 @@ void main() {
     expect(dir.formattedSize, '文件夹');
   });
 
+  test('阶段三默认偏好：比例默认自动匹配，隐私屏保严格默认关闭', () {
+    const prefs = AppPreferences();
+    expect(prefs.defaultAspectMode, DisplayAspectMode.auto);
+    expect(prefs.defaultPrivacyEnabled, isFalse);
+  });
+
   testWidgets('DeskLinkApp 正常渲染首页', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const DeskLinkApp());
