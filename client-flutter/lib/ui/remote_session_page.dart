@@ -674,24 +674,20 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                      color: const Color(0x33FFFFFF),
+                    TactileButton(
+                      variant: TactileButtonVariant.secondary,
+                      size: TactileButtonSize.regular,
+                      forceDark: true,
+                      label: '返回',
                       onPressed: () => Navigator.of(context).pop(),
-                      child: const Text(
-                        '返回',
-                        style: TextStyle(color: CupertinoColors.white, fontSize: 15),
-                      ),
                     ),
                     const SizedBox(width: 12),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                      color: AppleTokens.accentFillDark,
+                    TactileButton(
+                      variant: TactileButtonVariant.primary,
+                      size: TactileButtonSize.regular,
+                      forceDark: true,
+                      label: '重试连接',
                       onPressed: () => _controller.connect(),
-                      child: const Text(
-                        '重试连接',
-                        style: TextStyle(color: CupertinoColors.white, fontSize: 15),
-                      ),
                     ),
                   ],
                 ),

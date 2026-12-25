@@ -100,15 +100,12 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
                           color: AppleTokens.label(context),
                         ),
                       ),
-                      CupertinoButton(
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(36, 36),
+                      TactileButton(
+                        variant: TactileButtonVariant.ghost,
+                        size: TactileButtonSize.compact,
+                        borderRadius: 999,
+                        leadingIcon: CupertinoIcons.xmark,
                         onPressed: () => Navigator.of(context).pop(),
-                        child: Icon(
-                          CupertinoIcons.xmark_circle_fill,
-                          size: 24,
-                          color: AppleTokens.label2(context),
-                        ),
                       ),
                     ],
                   ),

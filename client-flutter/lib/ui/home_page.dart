@@ -1325,40 +1325,39 @@ class _AccountSidebarCard extends StatelessWidget {
     final loggedIn = session != null && session!.username.isNotEmpty;
     final initial = loggedIn ? session!.username[0].toUpperCase() : '?';
 
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppleTokens.bgCell(context),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: loggedIn
-                  ? AppleTokens.accentFill(context)
-                  : AppleTokens.fill2(context),
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              initial,
-              style: TextStyle(
+    return TactileButton(
+      variant: TactileButtonVariant.secondary,
+      size: TactileButtonSize.compact,
+      expand: true,
+      borderRadius: 14,
+      onPressed: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
                 color: loggedIn
-                    ? CupertinoColors.white
-                    : AppleTokens.label2(context),
-                fontWeight: FontWeight.w700,
-                fontSize: 15,
+                    ? AppleTokens.accentFill(context)
+                    : AppleTokens.fill2(context),
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                initial,
+                style: TextStyle(
+                  color: loggedIn
+                      ? CupertinoColors.white
+                      : AppleTokens.label2(context),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: GestureDetector(
-              onTap: onTap,
-              behavior: HitTestBehavior.opaque,
+            const SizedBox(width: 10),
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1388,19 +1387,22 @@ class _AccountSidebarCard extends StatelessWidget {
                 ],
               ),
             ),
-          ),
-          if (loggedIn && onSignOut != null)
-            CupertinoButton(
-              padding: const EdgeInsets.all(4),
-              minimumSize: const Size(28, 28),
-              onPressed: onSignOut,
-              child: Icon(
-                CupertinoIcons.square_arrow_right,
-                size: 16,
+            if (loggedIn && onSignOut != null)
+              TactileButton(
+                variant: TactileButtonVariant.ghost,
+                size: TactileButtonSize.compact,
+                borderRadius: 8,
+                leadingIcon: CupertinoIcons.square_arrow_right,
+                onPressed: onSignOut,
+              )
+            else
+              Icon(
+                CupertinoIcons.chevron_right,
+                size: 14,
                 color: AppleTokens.label2(context),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1489,84 +1491,97 @@ class _AllDeviceRow extends StatelessWidget {
     final icon = device.category == DeviceCategory.computer
         ? CupertinoIcons.desktopcomputer
         : CupertinoIcons.device_phone_portrait;
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      minimumSize: const Size(44, 56),
-      onPressed: onTap,
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: AppleTokens.accentText(context).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, size: 20, color: AppleTokens.accentText(context)),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: TactileButton(
+        variant: TactileButtonVariant.ghost,
+        size: TactileButtonSize.compact,
+        expand: true,
+        borderRadius: 12,
+        onPressed: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color:
+                      AppleTokens.accentText(context).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  icon,
+                  size: 20,
+                  color: AppleTokens.accentText(context),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        device.deviceName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: AppleTokens.label(context),
-                        ),
-                      ),
-                    ),
-                    if (device.isThisDevice) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppleTokens.accentText(context)
-                              .withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '本机',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppleTokens.accentText(context),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            device.deviceName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppleTokens.label(context),
+                            ),
                           ),
                         ),
+                        if (device.isThisDevice) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppleTokens.accentText(context)
+                                  .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '本机',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppleTokens.accentText(context),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      device.routeBadge,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: device.hostOnline
+                            ? AppleTokens.green(context)
+                            : AppleTokens.label2(context),
                       ),
-                    ],
+                    ),
                   ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  device.routeBadge,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: device.hostOnline
-                        ? AppleTokens.green(context)
-                        : AppleTokens.label2(context),
-                  ),
+              ),
+              if (onTap != null)
+                Icon(
+                  CupertinoIcons.chevron_right,
+                  size: 16,
+                  color: AppleTokens.label2(context),
                 ),
-              ],
-            ),
+            ],
           ),
-          if (onTap != null)
-            Icon(
-              CupertinoIcons.chevron_right,
-              size: 16,
-              color: AppleTokens.label2(context),
-            ),
-        ],
+        ),
       ),
     );
   }

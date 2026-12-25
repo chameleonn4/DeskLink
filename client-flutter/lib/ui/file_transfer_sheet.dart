@@ -106,15 +106,12 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                       onPressed: _pickAndUpload,
                     ),
                     const SizedBox(width: 8),
-                    CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      minimumSize: const Size(36, 36),
+                    TactileButton(
+                      variant: TactileButtonVariant.ghost,
+                      size: TactileButtonSize.compact,
+                      borderRadius: 999,
+                      leadingIcon: CupertinoIcons.xmark,
                       onPressed: () => Navigator.of(context).pop(),
-                      child: Icon(
-                        CupertinoIcons.xmark_circle_fill,
-                        size: 24,
-                        color: AppleTokens.label2(context),
-                      ),
                     ),
                   ],
                 ),
