@@ -141,6 +141,10 @@ class RemoteDisplayInfo {
     required this.width,
     required this.height,
     required this.primary,
+    this.monitorModel = '',
+    this.modelId = '',
+    this.deviceName = '',
+    this.refreshHz = 0,
   });
 
   final int id;
@@ -148,6 +152,30 @@ class RemoteDisplayInfo {
   final int width;
   final int height;
   final bool primary;
+  final String monitorModel;
+  final String modelId;
+  final String deviceName;
+  final int refreshHz;
+
+  /// 显示器主标题：优先展示 EDID 真实型号名（如 IG27QK），否则回退名称
+  String get displayTitle =>
+      monitorModel.trim().isNotEmpty ? monitorModel.trim() : name;
+
+  /// 简洁设备端口名（如 DISPLAY1）
+  String get shortDevicePort {
+    final cleaned = deviceName.replaceFirst(r'\\.\', '').trim();
+    return cleaned.isNotEmpty ? cleaned : 'DISPLAY${id + 1}';
+  }
+
+  /// 硬件型号 ID 与接口说明（如：型号 ID: HKC2741 · DISPLAY1）
+  String get hardwareSubtitle {
+    final parts = <String>[];
+    if (modelId.trim().isNotEmpty) {
+      parts.add('型号 ID: ${modelId.trim()}');
+    }
+    parts.add(shortDevicePort);
+    return parts.join(' · ');
+  }
 
   factory RemoteDisplayInfo.fromJson(Map<String, dynamic> map) {
     return RemoteDisplayInfo(
@@ -156,6 +184,10 @@ class RemoteDisplayInfo {
       width: (map['width'] as num?)?.toInt() ?? 1920,
       height: (map['height'] as num?)?.toInt() ?? 1080,
       primary: map['primary'] as bool? ?? false,
+      monitorModel: map['monitorModel'] as String? ?? '',
+      modelId: map['modelId'] as String? ?? '',
+      deviceName: map['deviceName'] as String? ?? '',
+      refreshHz: (map['refreshHz'] as num?)?.toInt() ?? 0,
     );
   }
 }

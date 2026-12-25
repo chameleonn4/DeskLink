@@ -168,4 +168,23 @@ void main() {
         CupertinoDynamicColor.resolve(CupertinoTheme.of(ctx).textTheme.textStyle.color!, ctx);
     expect(resolvedTextColor, isNot(CupertinoColors.white));
   });
+
+  test('RemoteDisplayInfo 正确解析显示器 EDID 型号名、硬件型号 ID 与分辨率刷新率', () {
+    final info = RemoteDisplayInfo.fromJson({
+      'id': 0,
+      'name': 'IG27QK (主显示器)',
+      'monitorModel': 'IG27QK',
+      'modelId': 'HKC2741',
+      'deviceName': r'\\.\DISPLAY1',
+      'refreshHz': 240,
+      'width': 2560,
+      'height': 1440,
+      'primary': true,
+    });
+    expect(info.displayTitle, 'IG27QK');
+    expect(info.hardwareSubtitle, '型号 ID: HKC2741 · DISPLAY1');
+    expect(info.width, 2560);
+    expect(info.height, 1440);
+    expect(info.refreshHz, 240);
+  });
 }

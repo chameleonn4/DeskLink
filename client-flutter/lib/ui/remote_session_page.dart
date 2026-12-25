@@ -372,7 +372,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 if (_controller.displays.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   Text(
-                    '切换显示器',
+                    '当前显示器与切换',
                     style: TextStyle(
                       fontSize: 13,
                       color: AppleTokens.label2(ctx),
@@ -381,39 +381,130 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                   const SizedBox(height: 8),
                   for (final d in _controller.displays)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        color: d.id == _controller.activeDisplayId
-                            ? AppleTokens.accentFill(ctx)
-                            : AppleTokens.fill2(ctx),
-                        onPressed: () {
-                          _controller.switchDisplay(d.id);
-                          Navigator.of(ctx).pop();
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Builder(
+                        builder: (btnCtx) {
+                          final isSelected = d.id == _controller.activeDisplayId;
+                          final liveW = (isSelected && _controller.telemetry.width > 0)
+                              ? _controller.telemetry.width
+                              : d.width;
+                          final liveH = (isSelected && _controller.telemetry.height > 0)
+                              ? _controller.telemetry.height
+                              : d.height;
+                          final primaryColor = isSelected
+                              ? CupertinoColors.white
+                              : AppleTokens.label(btnCtx);
+                          final secondaryColor = isSelected
+                              ? CupertinoColors.white.withValues(alpha: 0.78)
+                              : AppleTokens.label2(btnCtx);
+                          return TactileButton(
+                            variant: isSelected
+                                ? TactileButtonVariant.primary
+                                : TactileButtonVariant.secondary,
+                            size: TactileButtonSize.regular,
+                            expand: true,
+                            borderRadius: 12,
+                            onPressed: () {
+                              _controller.switchDisplay(d.id);
+                              Navigator.of(ctx).pop();
+                            },
+                            child: Row(
+                              children: [
+                                Icon(
+                                  CupertinoIcons.desktopcomputer,
+                                  size: 20,
+                                  color: primaryColor,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              d.displayTitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                                color: primaryColor,
+                                              ),
+                                            ),
+                                          ),
+                                          if (d.primary) ...[
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: isSelected
+                                                    ? CupertinoColors.white
+                                                        .withValues(alpha: 0.18)
+                                                    : AppleTokens.accentFill(btnCtx)
+                                                        .withValues(alpha: 0.12),
+                                                borderRadius:
+                                                    BorderRadius.circular(5),
+                                              ),
+                                              child: Text(
+                                                '主屏',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: isSelected
+                                                      ? CupertinoColors.white
+                                                      : AppleTokens.accentText(btnCtx),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        d.hardwareSubtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: secondaryColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '$liveW × $liveH',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: primaryColor,
+                                      ),
+                                    ),
+                                    if (d.refreshHz > 0)
+                                      Text(
+                                        '${d.refreshHz} Hz',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: secondaryColor,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
                         },
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              d.name,
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: d.id == _controller.activeDisplayId
-                                    ? CupertinoColors.white
-                                    : AppleTokens.label(ctx),
-                              ),
-                            ),
-                            Text(
-                              '${d.width}×${d.height}',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: d.id == _controller.activeDisplayId
-                                    ? CupertinoColors.white.withValues(alpha: 0.85)
-                                    : AppleTokens.label2(ctx),
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
                     ),
                 ],
@@ -711,21 +802,26 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   }
 
   Widget _buildCollapsedGrabber() {
-    return GestureDetector(
-      onTap: () => setState(() => _toolbarExpanded = true),
-      child: LiquidGlassSurface(
-        variant: LiquidGlassVariant.clearOverMedia,
-        reduceTransparency: widget.preferences.reduceTransparency,
-        borderRadius: BorderRadius.circular(999),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+    final isConnected = _controller.phase == SessionPhase.connected;
+    return Semantics(
+      label: '展开控制条',
+      button: true,
+      child: TactileButton(
+        variant: TactileButtonVariant.secondary,
+        size: TactileButtonSize.compact,
+        borderRadius: 999,
+        forceDark: true,
+        onPressed: () => setState(() => _toolbarExpanded = true),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
               width: 7,
               height: 7,
-              decoration: const BoxDecoration(
-                color: AppleTokens.greenDark,
+              decoration: BoxDecoration(
+                color: isConnected
+                    ? AppleTokens.greenDark
+                    : AppleTokens.orangeDark,
                 shape: BoxShape.circle,
               ),
             ),
@@ -742,7 +838,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             const Icon(
               CupertinoIcons.chevron_down,
               size: 13,
-              color: Color(0xCCFFFFFF),
+              color: Color(0xD9FFFFFF),
             ),
           ],
         ),
