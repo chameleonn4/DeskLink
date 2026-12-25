@@ -42,7 +42,9 @@ irm https://raw.githubusercontent.com/chameleonn4/DeskLink/main/scripts/install-
 
 ## 首次使用：免填 IP 自动发现台式机
 
-1. **Tailscale 点 1 下授权（跨不同 Wi-Fi / 5G 时，仅需一次）**：在台式机与笔记本右下角托盘点开 Tailscale，直接点 **Sign in with GitHub** 授权登录（永久后台免登；同 Wi-Fi 下可跳过此步）。
+> **重要提示（跨网必看）**：Tailscale **无需单独注册新账号**，安装完成后点击右下角托盘里的 Tailscale → **Log in** → 推荐统一选择 **Sign in with GitHub** 一键授权登录即可（务必保证台式机、笔记本、iPad、iPhone 上的 Tailscale 都用**同一个 GitHub 账号**登录，只需授权一次，之后关机重启永久后台免登）。
+
+1. **Tailscale 用 GitHub 登录（跨不同 Wi-Fi / 5G 时，仅需一次）**：在台式机与笔记本右下角托盘点开 Tailscale，选择 **Sign in with GitHub** 登录你的同一个 GitHub 账号（同一 Wi-Fi 局域网下可跳过此步）。
 2. **登录同一个 DeskLink 账号**：在笔记本点「登录账号」，输入你在台式机注册时的**同一个账号和密码**（无需重新注册，登录状态永久记忆）。
 3. **直接点击「进入桌面 →」**：
    - DeskLink 会同时通过 **局域网 UDP** 与 **`tailscale status` 自动发现**你名下所有在线电脑，**无需手动查和填 `100.x.x.x` IP**；
