@@ -237,15 +237,24 @@ async fn connect_and_serve_relay(config: Arc<HostConfig>, relay_url: &str) -> Re
         }
     });
 
-    // 发送主机注册包
+    // 发送主机注册包（若已登录账号，自动附带 accountToken 归入同账号设备列表）
     let displays = enumerate_displays();
     let local_ips = collect_local_ipv4s();
+    let direct_port: u16 = config
+        .direct_listen_addr
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(19820);
     let _ = out_tx.send(json!({
         "type": "register_host",
         "deviceId": config.device_id,
         "deviceName": config.device_name,
+        "platform": "windows",
         "authSalt": config.auth_salt,
         "authVerifier": config.auth_verifier_hex(),
+        "accountToken": config.account_token,
+        "directPort": direct_port,
         "capabilities": {
             "videoCodecs": ["h264"],
             "audioCodecs": ["opus"],

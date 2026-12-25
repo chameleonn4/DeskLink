@@ -3,6 +3,7 @@ mod autostart;
 mod capture;
 mod clipboard;
 mod config;
+mod discovery;
 mod display;
 mod display_control;
 mod file_transfer;
@@ -13,7 +14,7 @@ mod signaling;
 
 use anyhow::Result;
 use clap::Parser;
-use config::{collect_local_interfaces, HostConfig};
+use config::{collect_local_interfaces, derive_account_secret_hash, HostConfig};
 use display::enumerate_displays;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,18 @@ struct Cli {
     /// 可选开机自启管理（status | user | elevated | disable），设置后立即退出
     #[arg(long)]
     autostart: Option<String>,
+
+    /// 绑定账号名（用于同账号自动发现与免密直连）
+    #[arg(long, env = "DESKLINK_ACCOUNT")]
+    account: Option<String>,
+
+    /// 绑定账号密码（本地单向哈希派生，不明文持久化）
+    #[arg(long, env = "DESKLINK_ACCOUNT_PASSWORD")]
+    account_password: Option<String>,
+
+    /// 账号服务颁发的登录 Token（用于跨外网账号设备目录上线）
+    #[arg(long, env = "DESKLINK_ACCOUNT_TOKEN")]
+    account_token: Option<String>,
 }
 
 #[cfg(windows)]
@@ -100,6 +113,21 @@ async fn main() -> Result<()> {
     if let Some(listen) = cli.listen {
         cfg.direct_listen_addr = listen;
     }
+    if let Some(acct) = cli.account {
+        if !acct.trim().is_empty() {
+            cfg.account_name = Some(acct.trim().to_string());
+        }
+    }
+    if let (Some(ref acct), Some(ref pwd)) = (&cfg.account_name, &cli.account_password) {
+        cfg.account_secret_hash = Some(derive_account_secret_hash(acct, pwd));
+    }
+    if let Some(token) = cli.account_token {
+        if !token.trim().is_empty() {
+            cfg.account_token = Some(token.trim().to_string());
+        }
+    }
+    // 尝试读取客户端同步的本机账号文件 (%APPDATA%\DeskLink\account_sync.json)
+    apply_synced_account_if_present(&mut cfg);
 
     let displays = enumerate_displays();
     let local_ifaces = collect_local_interfaces();
@@ -114,6 +142,9 @@ async fn main() -> Result<()> {
     println!("------------------------------------------------------------");
     println!("  设备 ID      : {}", cfg.device_id);
     println!("  设备名称     : {}", cfg.device_name);
+    if let Some(ref acct) = cfg.account_name {
+        println!("  登录账号     : {acct} (同账号免密自动发现已开启)");
+    }
     println!("  访问密码     : {}", cfg.access_code);
     println!("  开机自启     : {} (可选，默认关闭)", autostart::query_autostart_mode().as_str());
     println!("  检测到显示器 :");
@@ -141,6 +172,14 @@ async fn main() -> Result<()> {
 
     let shared_cfg = Arc::new(cfg);
 
+    // 启动局域网 UDP 19822 自动发现广播（同 Wi-Fi 下免填 IP 秒发现）
+    {
+        let cfg_lan = Arc::clone(&shared_cfg);
+        tokio::spawn(async move {
+            discovery::run_lan_discovery_beacon(cfg_lan).await;
+        });
+    }
+
     if let Some(relay_url) = shared_cfg.relay_signaling_url.clone() {
         let cfg_relay = Arc::clone(&shared_cfg);
         tokio::spawn(async move {
@@ -150,6 +189,47 @@ async fn main() -> Result<()> {
 
     info!("按 Ctrl+C 退出 DeskLink Host");
     signaling::run_direct_signaling_server(shared_cfg).await
+}
+
+fn apply_synced_account_if_present(cfg: &mut HostConfig) {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return;
+    };
+    let sync_path = PathBuf::from(appdata).join("DeskLink").join("account_sync.json");
+    let Ok(raw) = std::fs::read_to_string(sync_path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    if cfg.account_name.is_none() {
+        if let Some(u) = val.get("username").and_then(|v| v.as_str()) {
+            if !u.trim().is_empty() {
+                cfg.account_name = Some(u.trim().to_string());
+            }
+        }
+    }
+    if cfg.account_secret_hash.is_none() {
+        if let Some(h) = val.get("accountSecretHash").and_then(|v| v.as_str()) {
+            if !h.trim().is_empty() {
+                cfg.account_secret_hash = Some(h.trim().to_string());
+            }
+        }
+    }
+    if cfg.account_token.is_none() {
+        if let Some(t) = val.get("token").and_then(|v| v.as_str()) {
+            if !t.trim().is_empty() {
+                cfg.account_token = Some(t.trim().to_string());
+            }
+        }
+    }
+    if cfg.relay_signaling_url.is_none() {
+        if let Some(u) = val.get("serverWsUrl").and_then(|v| v.as_str()) {
+            if !u.trim().is_empty() {
+                cfg.relay_signaling_url = Some(u.trim().to_string());
+            }
+        }
+    }
 }
 
 trait RelayOverrideExt {

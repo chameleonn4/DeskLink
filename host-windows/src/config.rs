@@ -24,6 +24,12 @@ pub struct HostConfig {
     pub auth_salt: String,
     pub direct_listen_addr: String,
     pub relay_signaling_url: Option<String>,
+    #[serde(default)]
+    pub account_name: Option<String>,
+    #[serde(default)]
+    pub account_token: Option<String>,
+    #[serde(default)]
+    pub account_secret_hash: Option<String>,
     pub ffmpeg_path: String,
     pub default_fps: u32,
     pub default_bitrate_kbps: u32,
@@ -67,6 +73,9 @@ impl HostConfig {
             auth_salt,
             direct_listen_addr: "0.0.0.0:19820".to_string(),
             relay_signaling_url: None,
+            account_name: None,
+            account_token: None,
+            account_secret_hash: None,
             ffmpeg_path,
             default_fps: 120,
             default_bitrate_kbps: 24000,
@@ -96,20 +105,50 @@ impl HostConfig {
         hex::encode(hasher.finalize())
     }
 
-    /// 验证客户端回传的 HMAC-SHA256 证明
+    /// 验证客户端回传的 HMAC-SHA256 证明（支持一次性访问码 或 同账号免密派生密钥）
     pub fn verify_proof(&self, nonce_hex: &str, proof_hex: &str) -> bool {
-        let Ok(key_bytes) = hex::decode(self.auth_verifier_hex()) else {
-            return false;
-        };
-        let Ok(provided_bytes) = hex::decode(proof_hex) else {
-            return false;
-        };
-        let Ok(mut mac) = HmacSha256::new_from_slice(&key_bytes) else {
-            return false;
-        };
-        mac.update(nonce_hex.as_bytes());
-        mac.verify_slice(&provided_bytes).is_ok()
+        if verify_hmac_hex(&self.auth_verifier_hex(), nonce_hex, proof_hex) {
+            return true;
+        }
+        if let Some(ref acct_hash) = self.account_secret_hash {
+            if verify_hmac_hex(acct_hash, nonce_hex, proof_hex) {
+                return true;
+            }
+        }
+        false
     }
+
+    /// 计算用于局域网 UDP 发现匹配的脱敏账号标签 (不暴露明文账号名)
+    pub fn account_tag(&self) -> Option<String> {
+        let name = self.account_name.as_deref()?.trim().to_lowercase();
+        if name.is_empty() {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(format!("desklink-tag:{name}").as_bytes());
+        let full = hex::encode(h.finalize());
+        Some(full[..16].to_string())
+    }
+}
+
+pub fn derive_account_secret_hash(account_name: &str, password: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(format!("desklink-acct:{}:{}", account_name.trim().to_lowercase(), password).as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn verify_hmac_hex(key_hex: &str, nonce_hex: &str, proof_hex: &str) -> bool {
+    let Ok(key_bytes) = hex::decode(key_hex) else {
+        return false;
+    };
+    let Ok(provided_bytes) = hex::decode(proof_hex) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(&key_bytes) else {
+        return false;
+    };
+    mac.update(nonce_hex.as_bytes());
+    mac.verify_slice(&provided_bytes).is_ok()
 }
 
 #[derive(Debug, Clone)]

@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 
 /**
@@ -23,9 +25,6 @@ export function buildIceServers(env = process.env) {
   return iceServers;
 }
 
-/**
- * 计算 HMAC-SHA256 鉴权证明
- */
 export function computeAuthProof(authVerifierHex, nonceHex) {
   return crypto
     .createHmac('sha256', Buffer.from(authVerifierHex, 'hex'))
@@ -41,21 +40,255 @@ function safeEqualHex(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function hashPassword(password, saltHex = crypto.randomBytes(16).toString('hex')) {
+  const derived = crypto.scryptSync(password, saltHex, 32).toString('hex');
+  return `${saltHex}:${derived}`;
+}
+
+function verifyPassword(password, stored) {
+  const [saltHex, hashHex] = (stored || '').split(':');
+  if (!saltHex || !hashHex) return false;
+  const derived = crypto.scryptSync(password, saltHex, 32).toString('hex');
+  return safeEqualHex(derived, hashHex);
+}
+
 function sendJson(ws, payload) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
 
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk.toString('utf8');
+      if (body.length > 1024 * 1024) reject(new Error('Body too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 /**
- * 创建可嵌入、可测试的 DeskLink 信令服务器实例
+ * 轻量账号与设备持久化存储（零外部数据库依赖）
+ */
+class AccountStore {
+  constructor(filePath) {
+    this.filePath = filePath;
+    this.tokenSecret = crypto.randomBytes(32);
+    this.users = new Map(); // username(lowercase) -> { accountId, username, displayName, passwordHash, devices: Map<deviceId, DeviceRecord> }
+    this._load();
+  }
+
+  _load() {
+    if (!this.filePath || !fs.existsSync(this.filePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      if (raw.tokenSecretHex) {
+        this.tokenSecret = Buffer.from(raw.tokenSecretHex, 'hex');
+      }
+      for (const u of raw.users || []) {
+        const devices = new Map();
+        for (const d of u.devices || []) {
+          devices.set(d.deviceId, d);
+        }
+        this.users.set(u.username.toLowerCase(), {
+          accountId: u.accountId,
+          username: u.username,
+          displayName: u.displayName || u.username,
+          passwordHash: u.passwordHash,
+          devices,
+        });
+      }
+    } catch {
+      // ignore corrupted store
+    }
+  }
+
+  _save() {
+    if (!this.filePath) return;
+    try {
+      const dir = path.dirname(this.filePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const data = {
+        tokenSecretHex: this.tokenSecret.toString('hex'),
+        users: Array.from(this.users.values()).map((u) => ({
+          accountId: u.accountId,
+          username: u.username,
+          displayName: u.displayName,
+          passwordHash: u.passwordHash,
+          devices: Array.from(u.devices.values()),
+        })),
+      };
+      fs.writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf8');
+    } catch {
+      // ignore save errors
+    }
+  }
+
+  register(username, password, displayName) {
+    const key = String(username || '').trim().toLowerCase();
+    if (!key || key.length < 2) throw new Error('账号名至少需要 2 个字符');
+    if (!password || String(password).length < 4) throw new Error('密码至少需要 4 位');
+    if (this.users.has(key)) throw new Error('该账号已存在，请直接登录');
+
+    const user = {
+      accountId: crypto.randomUUID(),
+      username: String(username).trim(),
+      displayName: String(displayName || username).trim(),
+      passwordHash: hashPassword(String(password)),
+      devices: new Map(),
+    };
+    this.users.set(key, user);
+    this._save();
+    return user;
+  }
+
+  login(username, password) {
+    const key = String(username || '').trim().toLowerCase();
+    const user = this.users.get(key);
+    if (!user || !verifyPassword(String(password || ''), user.passwordHash)) {
+      throw new Error('账号或密码错误');
+    }
+    return user;
+  }
+
+  findByAccountId(accountId) {
+    for (const u of this.users.values()) {
+      if (u.accountId === accountId) return u;
+    }
+    return null;
+  }
+
+  issueToken(user) {
+    const payload = Buffer.from(
+      JSON.stringify({
+        accountId: user.accountId,
+        username: user.username,
+        iat: Date.now(),
+      }),
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.tokenSecret)
+      .update(payload)
+      .digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  verifyToken(token) {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts;
+    const expected = crypto
+      .createHmac('sha256', this.tokenSecret)
+      .update(payload)
+      .digest('base64url');
+    if (!safeEqualHex(sig, expected)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      return this.findByAccountId(parsed.accountId);
+    } catch {
+      return null;
+    }
+  }
+
+  upsertDevice(accountId, deviceRecord) {
+    const user = this.findByAccountId(accountId);
+    if (!user) return;
+    const prev = user.devices.get(deviceRecord.deviceId) || {};
+    user.devices.set(deviceRecord.deviceId, {
+      ...prev,
+      ...deviceRecord,
+      lastSeenAt: Date.now(),
+    });
+    this._save();
+  }
+}
+
+/**
+ * 创建可嵌入、可测试的 DeskLink 账号与信令服务器实例
  */
 export function createSignalingServer(options = {}) {
   const iceServers = options.iceServers || buildIceServers();
-  const hosts = new Map(); // deviceId -> { ws, deviceId, deviceName, authSalt, authVerifier, capabilities, localAddresses, lastSeen }
-  const sessions = new Map(); // sessionId -> { sessionId, targetDeviceId, clientWs, hostWs, nonce, authenticated, createdAt, clientName, clientPlatform }
+  const store = new AccountStore(options.storePath || null);
 
-  const httpServer = http.createServer((req, res) => {
+  // 在线被控端: deviceId -> { ws, deviceId, deviceName, deviceCategory, platform, accountId, authSalt, authVerifier, capabilities, localAddresses, directPort, lastSeen }
+  const hosts = new Map();
+  // 在线账号客户端订阅者: accountId -> Set<ws>
+  const accountSubscribers = new Map();
+  // 会话: sessionId -> { sessionId, targetDeviceId, clientWs, hostWs, nonce, authenticated, createdAt, clientName, clientPlatform }
+  const sessions = new Map();
+
+  function buildAccountDeviceSnapshot(accountId) {
+    const user = store.findByAccountId(accountId);
+    if (!user) return [];
+    const list = [];
+    for (const rec of user.devices.values()) {
+      const liveHost = hosts.get(rec.deviceId);
+      const isOnline = Boolean(
+        liveHost &&
+          liveHost.accountId === accountId &&
+          liveHost.ws.readyState === WebSocket.OPEN,
+      );
+      // 也检查该设备是否作为控制端当前在线
+      let clientOnline = false;
+      const subs = accountSubscribers.get(accountId);
+      if (subs) {
+        for (const ws of subs) {
+          if (ws.meta?.deviceId === rec.deviceId && ws.readyState === WebSocket.OPEN) {
+            clientOnline = true;
+            break;
+          }
+        }
+      }
+      list.push({
+        deviceId: rec.deviceId,
+        deviceName: liveHost?.deviceName || rec.deviceName || rec.deviceId,
+        category: liveHost?.deviceCategory || rec.category || 'computer', // 'computer' | 'mobile'
+        platform: liveHost?.platform || rec.platform || 'windows',
+        canHost: Boolean(rec.canHost || liveHost),
+        online: isOnline || clientOnline,
+        hostOnline: isOnline,
+        capabilities: liveHost?.capabilities || rec.capabilities || {},
+        localAddresses: liveHost?.localAddresses || rec.localAddresses || [],
+        directPort: liveHost?.directPort || rec.directPort || 19820,
+        lastSeenAt: rec.lastSeenAt || Date.now(),
+      });
+    }
+    list.sort((a, b) => Number(b.hostOnline) - Number(a.hostOnline) || a.deviceName.localeCompare(b.deviceName));
+    return list;
+  }
+
+  function broadcastAccountDevices(accountId) {
+    if (!accountId) return;
+    const subs = accountSubscribers.get(accountId);
+    if (!subs || subs.size === 0) return;
+    const devices = buildAccountDeviceSnapshot(accountId);
+    const payload = { type: 'account_devices', devices };
+    for (const ws of subs) {
+      sendJson(ws, payload);
+    }
+  }
+
+  const httpServer = http.createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     if (req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
@@ -68,6 +301,63 @@ export function createSignalingServer(options = {}) {
       );
       return;
     }
+
+    if (req.method === 'POST' && req.url === '/api/auth/register') {
+      try {
+        const body = await readJsonBody(req);
+        const user = store.register(body.username, body.password, body.displayName);
+        const token = store.issueToken(user);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            accountId: user.accountId,
+            username: user.username,
+            displayName: user.displayName,
+            token,
+          }),
+        );
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/auth/login') {
+      try {
+        const body = await readJsonBody(req);
+        const user = store.login(body.username, body.password);
+        const token = store.issueToken(user);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            accountId: user.accountId,
+            username: user.username,
+            displayName: user.displayName,
+            token,
+          }),
+        );
+      } catch (e) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/api/devices') {
+      const auth = req.headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      const user = store.verifyToken(token);
+      if (!user) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '登录态无效或已过期' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ devices: buildAccountDeviceSnapshot(user.accountId) }));
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: 'Not Found' }));
   });
@@ -76,7 +366,7 @@ export function createSignalingServer(options = {}) {
 
   wss.on('connection', (ws) => {
     ws.isAlive = true;
-    ws.meta = { role: 'unknown', deviceId: null, sessionIds: new Set() };
+    ws.meta = { role: 'unknown', deviceId: null, accountId: null, sessionIds: new Set() };
 
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -100,29 +390,29 @@ export function createSignalingServer(options = {}) {
         case 'ping':
           sendJson(ws, { type: 'pong', ts: msg.ts || Date.now() });
           break;
-
+        case 'account_login':
+          handleAccountWsAuth(ws, msg);
+          break;
         case 'register_host':
           handleRegisterHost(ws, msg);
           break;
-
         case 'list_hosts':
           handleListHosts(ws);
           break;
-
         case 'request_challenge':
           handleRequestChallenge(ws, msg);
           break;
-
         case 'connect_session':
           handleConnectSession(ws, msg);
           break;
-
+        case 'connect_account_device':
+          handleConnectAccountDevice(ws, msg);
+          break;
         case 'webrtc_offer':
         case 'webrtc_answer':
         case 'ice_candidate':
           handleWebRtcForward(ws, msg);
           break;
-
         default:
           sendJson(ws, { type: 'error', code: 'UNKNOWN_TYPE', message: `未知消息类型: ${msg.type}` });
       }
@@ -133,8 +423,59 @@ export function createSignalingServer(options = {}) {
     });
   });
 
+  /**
+   * 客户端通过账号 Token 登录并订阅该账号下的全部设备实时上下线状态
+   */
+  function handleAccountWsAuth(ws, msg) {
+    const user = store.verifyToken(msg.token);
+    if (!user) {
+      sendJson(ws, { type: 'error', code: 'INVALID_TOKEN', message: '账号登录已过期，请重新登录' });
+      return;
+    }
+
+    ws.meta.role = 'client';
+    ws.meta.accountId = user.accountId;
+    ws.meta.deviceId = msg.deviceId || null;
+
+    if (!accountSubscribers.has(user.accountId)) {
+      accountSubscribers.set(user.accountId, new Set());
+    }
+    accountSubscribers.get(user.accountId).add(ws);
+
+    // 若客户端携带自身设备信息（如笔记本、iPad Air、iPhone），也自动登记到账号“全部设备”清单
+    if (msg.deviceId && msg.deviceName) {
+      store.upsertDevice(user.accountId, {
+        deviceId: msg.deviceId,
+        deviceName: msg.deviceName,
+        category: msg.category || 'mobile',
+        platform: msg.platform || 'unknown',
+        canHost: Boolean(msg.canHost),
+      });
+    }
+
+    sendJson(ws, {
+      type: 'account_authenticated',
+      accountId: user.accountId,
+      username: user.username,
+      displayName: user.displayName,
+      devices: buildAccountDeviceSnapshot(user.accountId),
+      iceServers,
+    });
+    broadcastAccountDevices(user.accountId);
+  }
+
   function handleRegisterHost(ws, msg) {
-    const { deviceId, deviceName, authSalt, authVerifier, capabilities, localAddresses } = msg;
+    const {
+      deviceId,
+      deviceName,
+      authSalt,
+      authVerifier,
+      capabilities,
+      localAddresses,
+      directPort,
+      accountToken,
+      platform,
+    } = msg;
     if (!deviceId || !authSalt || !authVerifier) {
       sendJson(ws, {
         type: 'error',
@@ -142,6 +483,14 @@ export function createSignalingServer(options = {}) {
         message: 'register_host 缺少 deviceId、authSalt 或 authVerifier',
       });
       return;
+    }
+
+    let accountId = null;
+    if (accountToken) {
+      const user = store.verifyToken(accountToken);
+      if (user) {
+        accountId = user.accountId;
+      }
     }
 
     const existing = hosts.get(deviceId);
@@ -155,21 +504,100 @@ export function createSignalingServer(options = {}) {
 
     ws.meta.role = 'host';
     ws.meta.deviceId = deviceId;
+    ws.meta.accountId = accountId;
 
     hosts.set(deviceId, {
       ws,
       deviceId,
       deviceName: deviceName || deviceId,
+      deviceCategory: 'computer',
+      platform: platform || 'windows',
+      accountId,
       authSalt,
       authVerifier,
       capabilities: capabilities || {},
       localAddresses: Array.isArray(localAddresses) ? localAddresses : [],
+      directPort: Number(directPort || 19820),
       lastSeen: Date.now(),
     });
+
+    if (accountId) {
+      store.upsertDevice(accountId, {
+        deviceId,
+        deviceName: deviceName || deviceId,
+        category: 'computer',
+        platform: platform || 'windows',
+        canHost: true,
+        capabilities: capabilities || {},
+        localAddresses: Array.isArray(localAddresses) ? localAddresses : [],
+        directPort: Number(directPort || 19820),
+      });
+      broadcastAccountDevices(accountId);
+    }
 
     sendJson(ws, {
       type: 'host_registered',
       deviceId,
+      accountId,
+      iceServers,
+    });
+  }
+
+  /**
+   * 同账号免密一键建连：只要 Client 与 Host 归属同一已认证账号，直接建立加密 WebRTC 会话
+   */
+  function handleConnectAccountDevice(ws, msg) {
+    const user = msg.token ? store.verifyToken(msg.token) : store.findByAccountId(ws.meta.accountId);
+    if (!user) {
+      sendJson(ws, { type: 'error', code: 'UNAUTHORIZED', message: '请先登录账号' });
+      return;
+    }
+
+    const targetDeviceId = msg.targetDeviceId;
+    const host = hosts.get(targetDeviceId);
+    if (!host || host.ws.readyState !== WebSocket.OPEN) {
+      sendJson(ws, { type: 'error', code: 'HOST_OFFLINE', message: '目标电脑当前不在线' });
+      return;
+    }
+    if (!host.accountId || host.accountId !== user.accountId) {
+      sendJson(ws, { type: 'error', code: 'FORBIDDEN', message: '目标设备不属于当前登录账号' });
+      return;
+    }
+
+    const sessionId = crypto.randomUUID();
+    ws.meta.role = 'client';
+    ws.meta.accountId = user.accountId;
+    ws.meta.sessionIds.add(sessionId);
+    host.ws.meta.sessionIds.add(sessionId);
+
+    sessions.set(sessionId, {
+      sessionId,
+      targetDeviceId,
+      clientWs: ws,
+      hostWs: host.ws,
+      nonce: '',
+      authenticated: true,
+      createdAt: Date.now(),
+      clientName: msg.clientName || user.displayName,
+      clientPlatform: msg.clientPlatform || 'unknown',
+    });
+
+    sendJson(ws, {
+      type: 'session_ready',
+      sessionId,
+      role: 'client',
+      deviceName: host.deviceName,
+      capabilities: host.capabilities,
+      iceServers,
+    });
+
+    sendJson(host.ws, {
+      type: 'session_ready',
+      sessionId,
+      role: 'host',
+      clientName: msg.clientName || user.displayName,
+      clientPlatform: msg.clientPlatform || 'unknown',
+      preferences: msg.preferences || {},
       iceServers,
     });
   }
@@ -289,11 +717,24 @@ export function createSignalingServer(options = {}) {
   }
 
   function cleanupConnection(ws) {
+    const accId = ws.meta.accountId;
+
     if (ws.meta.role === 'host' && ws.meta.deviceId) {
       const current = hosts.get(ws.meta.deviceId);
       if (current && current.ws === ws) {
         hosts.delete(ws.meta.deviceId);
       }
+    }
+
+    if (accId && accountSubscribers.has(accId)) {
+      accountSubscribers.get(accId).delete(ws);
+      if (accountSubscribers.get(accId).size === 0) {
+        accountSubscribers.delete(accId);
+      }
+    }
+
+    if (accId) {
+      broadcastAccountDevices(accId);
     }
 
     for (const sid of ws.meta.sessionIds) {
@@ -308,7 +749,6 @@ export function createSignalingServer(options = {}) {
     }
   }
 
-  // 心跳保活定时器
   const heartbeatInterval = setInterval(() => {
     for (const client of wss.clients) {
       if (client.isAlive === false) {
@@ -320,7 +760,6 @@ export function createSignalingServer(options = {}) {
     }
   }, 30000);
 
-  // 清理超过 60s 未完成认证的半开会话
   const sessionGcInterval = setInterval(() => {
     const now = Date.now();
     for (const [sid, session] of sessions.entries()) {
@@ -348,15 +787,15 @@ export function createSignalingServer(options = {}) {
   };
 }
 
-// 直接运行入口
 const isDirectRun =
   process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href;
 
 if (isDirectRun) {
   const port = Number(process.env.PORT || 19821);
   const host = process.env.HOST || '0.0.0.0';
-  const server = createSignalingServer();
+  const storePath = process.env.ACCOUNT_STORE_PATH || path.join(process.cwd(), 'data', 'accounts.json');
+  const server = createSignalingServer({ storePath });
   server.listen(port, host).then(() => {
-    console.log(`[DeskLink Signaling] listening on ws://${host}:${port}/ws (health: /health)`);
+    console.log(`[DeskLink Account & Signaling] listening on http://${host}:${port} (ws: /ws)`);
   });
 }

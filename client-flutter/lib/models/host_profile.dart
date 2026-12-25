@@ -51,6 +51,8 @@ class HostProfile {
     required this.serverUrl,
     required this.targetDeviceId,
     required this.accessCode,
+    this.accountToken,
+    this.accountSecretHash,
     this.note = '',
     this.qualityPreset = QualityPreset.ultra2k120,
   });
@@ -61,8 +63,14 @@ class HostProfile {
   final String serverUrl;
   final String targetDeviceId;
   final String accessCode;
+  final String? accountToken;
+  final String? accountSecretHash;
   final String note;
   final QualityPreset qualityPreset;
+
+  bool get hasAccountAuth =>
+      (accountToken != null && accountToken!.isNotEmpty) ||
+      (accountSecretHash != null && accountSecretHash!.isNotEmpty);
 
   HostProfile copyWith({
     String? name,
@@ -70,6 +78,8 @@ class HostProfile {
     String? serverUrl,
     String? targetDeviceId,
     String? accessCode,
+    String? accountToken,
+    String? accountSecretHash,
     String? note,
     QualityPreset? qualityPreset,
   }) {
@@ -80,6 +90,8 @@ class HostProfile {
       serverUrl: serverUrl ?? this.serverUrl,
       targetDeviceId: targetDeviceId ?? this.targetDeviceId,
       accessCode: accessCode ?? this.accessCode,
+      accountToken: accountToken ?? this.accountToken,
+      accountSecretHash: accountSecretHash ?? this.accountSecretHash,
       note: note ?? this.note,
       qualityPreset: qualityPreset ?? this.qualityPreset,
     );

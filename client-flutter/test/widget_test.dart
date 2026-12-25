@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:desklink_client/main.dart';
+import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 
@@ -53,11 +54,27 @@ void main() {
     expect(prefs.defaultPrivacyEnabled, isFalse);
   });
 
-  testWidgets('DeskLinkApp 正常渲染首页', (WidgetTester tester) async {
+  test('同账号脱敏标签与派生密钥一致性验证（大小写不敏感）', () {
+    final s1 = AccountSession(
+      username: 'BJH',
+      displayName: 'BJH',
+      accountSecretHash: AccountSession.deriveSecretHash('BJH', 'secret123'),
+    );
+    final s2 = AccountSession(
+      username: 'bjh',
+      displayName: 'bjh',
+      accountSecretHash: AccountSession.deriveSecretHash('bjh', 'secret123'),
+    );
+    expect(s1.accountTag, s2.accountTag);
+    expect(s1.accountTag.length, 16);
+    expect(s1.accountSecretHash, s2.accountSecretHash);
+  });
+
+  testWidgets('DeskLinkApp 正常渲染账号与全部设备首页', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const DeskLinkApp());
     await tester.pumpAndSettle();
-    expect(find.textContaining('台式机'), findsWidgets);
-    expect(find.text('开始远程控制'), findsOneWidget);
+    expect(find.text('全部设备'), findsWidgets);
+    expect(find.text('登录账号开启自动发现'), findsOneWidget);
   });
 }

@@ -16,10 +16,16 @@ class RemoteSessionPage extends StatefulWidget {
     super.key,
     required this.profile,
     required this.preferences,
+    this.initialViewOnly = false,
+    this.openFilesOnConnect = false,
+    this.openPrivacyOnConnect = false,
   });
 
   final HostProfile profile;
   final AppPreferences preferences;
+  final bool initialViewOnly;
+  final bool openFilesOnConnect;
+  final bool openPrivacyOnConnect;
 
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -28,6 +34,7 @@ class RemoteSessionPage extends StatefulWidget {
 class _RemoteSessionPageState extends State<RemoteSessionPage> {
   late final RemoteSessionController _controller;
   late TouchInputMode _touchMode;
+  late bool _viewOnly;
   final FocusNode _keyboardFocus = FocusNode();
   final TransformationController _zoomController = TransformationController();
 
@@ -49,6 +56,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   void initState() {
     super.initState();
     _touchMode = widget.preferences.defaultTouchMode;
+    _viewOnly = widget.initialViewOnly;
     _controller = RemoteSessionController(profile: widget.profile);
     _controller.addListener(_onControllerUpdate);
     _controller.connect();
@@ -79,6 +87,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             preset: widget.preferences.defaultPrivacyPreset,
             blockLocalInput: widget.preferences.defaultBlockLocalInput,
           );
+        }
+        if (widget.openFilesOnConnect) {
+          _openFileTransferSheet();
+        } else if (widget.openPrivacyOnConnect) {
+          _openDisplayPrivacySheet();
         }
       });
     }
@@ -125,7 +138,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_controller.phase != SessionPhase.connected) {
+    if (_viewOnly || _controller.phase != SessionPhase.connected) {
       return KeyEventResult.ignored;
     }
     final domCode = physicalKeyToDomCode(
@@ -512,19 +525,21 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 final videoView = Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerHover: (e) {
-                    if (connected) _sendNormalizedPointer(e.localPosition, size);
+                    if (connected && !_viewOnly) {
+                      _sendNormalizedPointer(e.localPosition, size);
+                    }
                   },
                   onPointerDown: (e) {
-                    if (connected) _handlePointerDown(e, size);
+                    if (connected && !_viewOnly) _handlePointerDown(e, size);
                   },
                   onPointerMove: (e) {
-                    if (connected) _handlePointerMove(e, size);
+                    if (connected && !_viewOnly) _handlePointerMove(e, size);
                   },
                   onPointerUp: (e) {
-                    if (connected) _handlePointerUp(e, size);
+                    if (connected && !_viewOnly) _handlePointerUp(e, size);
                   },
                   onPointerSignal: (signal) {
-                    if (connected && signal is PointerScrollEvent) {
+                    if (connected && !_viewOnly && signal is PointerScrollEvent) {
                       _controller.sendMouseWheel(
                         (-signal.scrollDelta.dx * 2).round(),
                         (-signal.scrollDelta.dy * 2).round(),
@@ -785,6 +800,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             Container(width: 1, height: 18, color: const Color(0x33FFFFFF)),
 
             // Group 2: 核心操作符号（无冗余边框，单色高对比）
+            _ToolbarIconButton(
+              icon: _viewOnly ? CupertinoIcons.eye_fill : CupertinoIcons.eye,
+              tooltip: _viewOnly ? '当前为仅观看模式（点击恢复控制）' : '切换为观看模式（防误触）',
+              active: _viewOnly,
+              onPressed: () => setState(() => _viewOnly = !_viewOnly),
+            ),
             _ToolbarIconButton(
               icon: _controller.audioEnabled
                   ? CupertinoIcons.speaker_2_fill

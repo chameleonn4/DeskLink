@@ -153,12 +153,32 @@ class RemoteSessionController extends ChangeNotifier {
       );
 
       _setPhase(SessionPhase.authenticating, '正在进行安全鉴权...');
-      _sendSignaling({
-        'type': 'request_challenge',
-        'targetDeviceId': profile.targetDeviceId,
-        'clientName': _clientDisplayName(),
-        'clientPlatform': _clientPlatformName(),
-      });
+      if (profile.mode == ConnectionMode.relay &&
+          profile.accountToken != null &&
+          profile.accountToken!.isNotEmpty) {
+        // 同账号云端免密一键建连
+        _sendSignaling({
+          'type': 'connect_account_device',
+          'token': profile.accountToken,
+          'targetDeviceId': profile.targetDeviceId,
+          'clientName': _clientDisplayName(),
+          'clientPlatform': _clientPlatformName(),
+          'preferences': {
+            'preferredCodec': 'h264',
+            'targetFps': _qualityPreset.fps,
+            'targetBitrateKbps': _qualityPreset.bitrateKbps,
+            'qualityPreset': _qualityPreset.id,
+            'displayId': _activeDisplayId,
+          },
+        });
+      } else {
+        _sendSignaling({
+          'type': 'request_challenge',
+          'targetDeviceId': profile.targetDeviceId,
+          'clientName': _clientDisplayName(),
+          'clientPlatform': _clientPlatformName(),
+        });
+      }
     } catch (e) {
       _fail('无法连接到 ${profile.serverUrl}：$e');
     }
@@ -208,10 +228,17 @@ class RemoteSessionController extends ChangeNotifier {
         .map((d) => RemoteDisplayInfo.fromJson(d as Map<String, dynamic>))
         .toList();
 
-    final verifierBytes =
-        sha256.convert(utf8.encode('$authSalt:${profile.accessCode}')).bytes;
-    final proof =
-        Hmac(sha256, verifierBytes).convert(utf8.encode(nonce)).toString();
+    List<int> keyBytes;
+    if (profile.accessCode.trim().isEmpty &&
+        profile.accountSecretHash != null &&
+        profile.accountSecretHash!.length == 64) {
+      // 同账号局域网免密直连：使用双方共享的账号派生密钥做 HMAC-SHA256 挑战响应
+      keyBytes = _hexToBytes(profile.accountSecretHash!);
+    } else {
+      keyBytes =
+          sha256.convert(utf8.encode('$authSalt:${profile.accessCode}')).bytes;
+    }
+    final proof = Hmac(sha256, keyBytes).convert(utf8.encode(nonce)).toString();
 
     _sendSignaling({
       'type': 'connect_session',
@@ -229,6 +256,20 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> _handleSessionReady(Map<String, dynamic> msg) async {
+    _sessionId = (msg['sessionId'] as String?) ?? _sessionId;
+    if (msg['deviceName'] is String && (msg['deviceName'] as String).isNotEmpty) {
+      _remoteDeviceName = msg['deviceName'] as String;
+    }
+    if (msg['capabilities'] is Map<String, dynamic>) {
+      final rawDisplays =
+          (msg['capabilities'] as Map<String, dynamic>)['displays'] as List<dynamic>? ??
+              const [];
+      if (rawDisplays.isNotEmpty) {
+        _displays = rawDisplays
+            .map((d) => RemoteDisplayInfo.fromJson(d as Map<String, dynamic>))
+            .toList();
+      }
+    }
     _setPhase(SessionPhase.negotiatingWebRtc, '正在建立端到端加密音视频通道...');
 
     final iceRaw = (msg['iceServers'] as List<dynamic>?) ??
@@ -835,6 +876,14 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   String _sha256Hex(String text) => sha256.convert(utf8.encode(text)).toString();
+
+  List<int> _hexToBytes(String hexStr) {
+    final result = <int>[];
+    for (var i = 0; i + 1 < hexStr.length; i += 2) {
+      result.add(int.parse(hexStr.substring(i, i + 2), radix: 16));
+    }
+    return result;
+  }
 
   void _setPhase(SessionPhase next, String msg) {
     _phase = next;
