@@ -415,6 +415,7 @@ fn parse_preferences(prefs: Option<&Value>, config: &HostConfig) -> StreamSettin
         fps: config.default_fps,
         bitrate_kbps: config.default_bitrate_kbps,
         quality_preset: "ultra_2k_120".to_string(),
+        draw_mouse: true,
     };
     if let Some(p) = prefs {
         if let Some(d) = p.get("displayId").and_then(|v| v.as_u64()) {
@@ -428,6 +429,9 @@ fn parse_preferences(prefs: Option<&Value>, config: &HostConfig) -> StreamSettin
         }
         if let Some(preset) = p.get("qualityPreset").and_then(|v| v.as_str()) {
             s.quality_preset = preset.to_string();
+        }
+        if let Some(dm) = p.get("drawMouse").and_then(|v| v.as_bool()) {
+            s.draw_mouse = dm;
         }
     }
     s

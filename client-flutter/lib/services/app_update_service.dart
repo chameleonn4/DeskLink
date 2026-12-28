@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.0';
+const String kAppVersion = '1.2.1';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// GitHub Release 更新元数据

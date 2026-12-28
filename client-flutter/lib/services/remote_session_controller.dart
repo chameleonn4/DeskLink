@@ -104,6 +104,12 @@ class RemoteSessionController extends ChangeNotifier {
   AutostartOption _autostartMode = AutostartOption.disabled;
   AutostartOption get autostartMode => _autostartMode;
 
+  MouseCursor _remoteCursor = SystemMouseCursors.basic;
+  MouseCursor get remoteCursor => _remoteCursor;
+
+  bool get _preferRemoteDrawnCursor =>
+      kIsWeb || !(Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
   HostTelemetry _telemetry = const HostTelemetry();
   HostTelemetry get telemetry => _telemetry;
 
@@ -216,6 +222,7 @@ class RemoteSessionController extends ChangeNotifier {
             'targetBitrateKbps': _qualityPreset.bitrateKbps,
             'qualityPreset': _qualityPreset.id,
             'displayId': _activeDisplayId,
+            'drawMouse': _preferRemoteDrawnCursor,
           },
         });
       } else {
@@ -298,6 +305,7 @@ class RemoteSessionController extends ChangeNotifier {
         'targetBitrateKbps': _qualityPreset.bitrateKbps,
         'qualityPreset': _qualityPreset.id,
         'displayId': _activeDisplayId,
+        'drawMouse': _preferRemoteDrawnCursor,
       },
     });
   }
@@ -503,6 +511,12 @@ class RemoteSessionController extends ChangeNotifier {
           _lastClipboardHash = _sha256Hex(clipText);
           await Clipboard.setData(ClipboardData(text: clipText));
           _showToast('已同步台式机剪贴板');
+        }
+      } else if (t == 'cursor_shape') {
+        final nextCursor = _mapRemoteCursor(map['shape'] as String?);
+        if (nextCursor != _remoteCursor) {
+          _remoteCursor = nextCursor;
+          _safeNotify();
         }
       } else if (t == 'phase3_state') {
         _privacyEnabled = map['privacyEnabled'] as bool? ?? false;
@@ -896,6 +910,33 @@ class RemoteSessionController extends ChangeNotifier {
     _sendOnControl({'t': 'text_input', 'text': text});
   }
 
+  MouseCursor _mapRemoteCursor(String? shape) {
+    switch (shape) {
+      case 'text':
+        return SystemMouseCursors.text;
+      case 'click':
+        return SystemMouseCursors.click;
+      case 'resize_ew':
+        return SystemMouseCursors.resizeLeftRight;
+      case 'resize_ns':
+        return SystemMouseCursors.resizeUpDown;
+      case 'resize_nwse':
+        return SystemMouseCursors.resizeUpLeftDownRight;
+      case 'resize_nesw':
+        return SystemMouseCursors.resizeUpRightDownLeft;
+      case 'move':
+        return SystemMouseCursors.move;
+      case 'wait':
+        return SystemMouseCursors.wait;
+      case 'forbidden':
+        return SystemMouseCursors.forbidden;
+      case 'precise':
+        return SystemMouseCursors.precise;
+      default:
+        return SystemMouseCursors.basic;
+    }
+  }
+
   void switchDisplay(int displayId) {
     _activeDisplayId = displayId;
     _sendOnControl({
@@ -904,6 +945,7 @@ class RemoteSessionController extends ChangeNotifier {
       'targetFps': _qualityPreset.fps,
       'targetBitrateKbps': _qualityPreset.bitrateKbps,
       'qualityPreset': _qualityPreset.id,
+      'drawMouse': _preferRemoteDrawnCursor,
     });
     _safeNotify();
   }
@@ -916,6 +958,7 @@ class RemoteSessionController extends ChangeNotifier {
       'targetFps': preset.fps,
       'targetBitrateKbps': preset.bitrateKbps,
       'qualityPreset': preset.id,
+      'drawMouse': _preferRemoteDrawnCursor,
     });
     _safeNotify();
   }

@@ -6,7 +6,9 @@ use crate::config::IceServerConfig;
 use crate::display::{enumerate_displays, DisplayInfo};
 use crate::display_control::{AspectMode, DisplayAspectManager};
 use crate::file_transfer::FileTransferManager;
-use crate::input::{handle_input_event, release_key_code, release_modifier_keys, InputEvent};
+use crate::input::{
+    detect_cursor_shape, handle_input_event, release_key_code, release_modifier_keys, InputEvent,
+};
 use crate::privacy::{PrivacyPreset, PrivacyShieldManager};
 use anyhow::Result;
 use base64::Engine;
@@ -53,6 +55,7 @@ pub struct RtcSession {
     control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
     last_clipboard_hash: Arc<Mutex<String>>,
     clipboard_started: AtomicBool,
+    cursor_watcher_started: AtomicBool,
     file_manager: Arc<FileTransferManager>,
     aspect_manager: Arc<Mutex<DisplayAspectManager>>,
     privacy: Arc<PrivacyShieldManager>,
@@ -73,6 +76,8 @@ enum ControlCommand {
         target_bitrate_kbps: Option<u32>,
         #[serde(rename = "qualityPreset")]
         quality_preset: Option<String>,
+        #[serde(rename = "drawMouse")]
+        draw_mouse: Option<bool>,
     },
     AudioConfig {
         enabled: bool,
@@ -261,6 +266,7 @@ impl RtcSession {
             control_dc: Arc::new(Mutex::new(None)),
             last_clipboard_hash: Arc::new(Mutex::new(initial_clip_hash)),
             clipboard_started: AtomicBool::new(false),
+            cursor_watcher_started: AtomicBool::new(false),
             file_manager: Arc::new(FileTransferManager::new()),
             aspect_manager: Arc::new(Mutex::new(DisplayAspectManager::new())),
             privacy: Arc::new(PrivacyShieldManager::new(wallpaper_path)),
@@ -301,6 +307,7 @@ impl RtcSession {
                         sess.start_or_restart_capture().await;
                         sess.ensure_audio_started();
                         sess.ensure_clipboard_watcher_started();
+                        sess.ensure_cursor_shape_watcher_started();
                         sess.push_phase3_state().await;
                     }
                     RTCPeerConnectionState::Disconnected
@@ -498,6 +505,7 @@ impl RtcSession {
                         target_fps,
                         target_bitrate_kbps,
                         quality_preset,
+                        draw_mouse,
                     } => {
                         {
                             let mut s = self.stream_settings.lock().await;
@@ -516,6 +524,9 @@ impl RtcSession {
                             }
                             if let Some(p) = quality_preset {
                                 s.quality_preset = p;
+                            }
+                            if let Some(dm) = draw_mouse {
+                                s.draw_mouse = dm;
                             }
                         }
                         self.start_or_restart_capture().await;
@@ -637,6 +648,40 @@ impl RtcSession {
                         if let Err(e) = audio_track.write_sample(&sample).await {
                             warn!("写入 WebRTC 音频包失败: {e}");
                             break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn ensure_cursor_shape_watcher_started(&self) {
+        if self.cursor_watcher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let control_dc = Arc::clone(&self.control_dc);
+        let mut stop_rx = self.stop_tx.subscribe();
+
+        tokio::spawn(async move {
+            let mut last_shape = "";
+            let mut interval = tokio::time::interval(Duration::from_millis(60));
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() { break; }
+                    }
+                    _ = interval.tick() => {
+                        let shape = detect_cursor_shape();
+                        if shape == last_shape {
+                            continue;
+                        }
+                        last_shape = shape;
+                        if let Some(dc) = control_dc.lock().await.as_ref() {
+                            let payload = json!({
+                                "t": "cursor_shape",
+                                "shape": shape,
+                            });
+                            let _ = dc.send_text(payload.to_string()).await;
                         }
                     }
                 }

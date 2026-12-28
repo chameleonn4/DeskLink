@@ -726,12 +726,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
             LayoutBuilder(
               builder: (context, constraints) {
                 final size = Size(constraints.maxWidth, constraints.maxHeight);
-                final hideLocalCursor =
-                    connected && !_viewOnly && _pointerInVideo;
+                // 桌面端由被控端关闭视频内绘光标 (drawMouse=false)，本地保留零延迟单一原生光标并实时同步远端形态
+                final activeCursor = (connected && !_viewOnly && _pointerInVideo)
+                    ? _controller.remoteCursor
+                    : SystemMouseCursors.basic;
                 final videoView = MouseRegion(
-                  cursor: hideLocalCursor
-                      ? SystemMouseCursors.none
-                      : SystemMouseCursors.basic,
+                  cursor: activeCursor,
                   onExit: (_) {
                     if (_pointerInVideo) {
                       setState(() => _pointerInVideo = false);

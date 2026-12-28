@@ -11,6 +11,7 @@ pub struct StreamSettings {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub quality_preset: String, // "sharp_text" | "balanced" | "low_bandwidth"
+    pub draw_mouse: bool,
 }
 
 impl Default for StreamSettings {
@@ -20,6 +21,7 @@ impl Default for StreamSettings {
             fps: 120,
             bitrate_kbps: 24000,
             quality_preset: "ultra_2k_120".to_string(),
+            draw_mouse: true,
         }
     }
 }
@@ -282,9 +284,10 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
     let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
     let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
     let gop = s.fps.clamp(30, 120).to_string();
+    let draw_mouse = if s.draw_mouse { 1 } else { 0 };
     let filter = format!(
-        "ddagrab=output_idx={}:framerate={}:draw_mouse=1",
-        s.display_id, s.fps
+        "ddagrab=output_idx={}:framerate={}:draw_mouse={}",
+        s.display_id, s.fps, draw_mouse
     );
 
     let (preset, cq) = match s.quality_preset.as_str() {
@@ -356,9 +359,10 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
     let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
     let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
     let gop = s.fps.clamp(30, 120).to_string();
+    let draw_mouse = if s.draw_mouse { 1 } else { 0 };
     let filter = format!(
-        "ddagrab=output_idx={}:framerate={}:draw_mouse=1,hwdownload,format=bgra,format=nv12",
-        s.display_id, s.fps
+        "ddagrab=output_idx={}:framerate={}:draw_mouse={},hwdownload,format=bgra,format=nv12",
+        s.display_id, s.fps, draw_mouse
     );
 
     vec![
@@ -430,7 +434,7 @@ fn build_x264_args(s: &StreamSettings) -> Vec<String> {
         "-framerate".into(),
         s.fps.to_string(),
         "-draw_mouse".into(),
-        "1".into(),
+        if s.draw_mouse { "1" } else { "0" }.into(),
         "-i".into(),
         "desktop".into(),
         "-pix_fmt".into(),

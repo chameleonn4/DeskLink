@@ -299,6 +299,63 @@ fn send_unicode_text(text: &str) {
     send_inputs(&list);
 }
 
+#[cfg(windows)]
+pub fn detect_cursor_shape() -> &'static str {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorInfo, LoadCursorW, CURSORINFO, IDC_APPSTARTING, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+        IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
+    };
+
+    unsafe {
+        let mut ci = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut ci).is_err() || ci.hCursor.0.is_null() {
+            return "basic";
+        }
+        let h = ci.hCursor;
+        if LoadCursorW(None, IDC_IBEAM).ok() == Some(h) {
+            return "text";
+        }
+        if LoadCursorW(None, IDC_HAND).ok() == Some(h) {
+            return "click";
+        }
+        if LoadCursorW(None, IDC_SIZEWE).ok() == Some(h) {
+            return "resize_ew";
+        }
+        if LoadCursorW(None, IDC_SIZENS).ok() == Some(h) {
+            return "resize_ns";
+        }
+        if LoadCursorW(None, IDC_SIZENWSE).ok() == Some(h) {
+            return "resize_nwse";
+        }
+        if LoadCursorW(None, IDC_SIZENESW).ok() == Some(h) {
+            return "resize_nesw";
+        }
+        if LoadCursorW(None, IDC_SIZEALL).ok() == Some(h) {
+            return "move";
+        }
+        if LoadCursorW(None, IDC_WAIT).ok() == Some(h)
+            || LoadCursorW(None, IDC_APPSTARTING).ok() == Some(h)
+        {
+            return "wait";
+        }
+        if LoadCursorW(None, IDC_NO).ok() == Some(h) {
+            return "forbidden";
+        }
+        if LoadCursorW(None, IDC_CROSS).ok() == Some(h) {
+            return "precise";
+        }
+        "basic"
+    }
+}
+
+#[cfg(not(windows))]
+pub fn detect_cursor_shape() -> &'static str {
+    "basic"
+}
+
 #[cfg(not(windows))]
 fn send_mouse_abs(_x: f64, _y: f64, _display: &DisplayInfo) {}
 #[cfg(not(windows))]
