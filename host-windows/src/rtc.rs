@@ -90,6 +90,33 @@ impl LossReport {
 /// 一个统计周期至少需要的包数，样本太少时继续累积
 const MIN_WINDOW_PACKETS: u32 = 50;
 
+/// 将挂钟时间换算为每帧的 RTP 时间戳增量。跨管线共用，切换编码器时时间轴保持连续
+struct RtpClock {
+    origin: Instant,
+    sent_ticks: u64,
+}
+
+impl RtpClock {
+    const RATE: f64 = 90_000.0;
+
+    fn new(origin: Instant) -> Self {
+        Self {
+            origin,
+            sent_ticks: 0,
+        }
+    }
+
+    /// 推进到 now 所需的时长；按累计值计算，舍入误差不会逐帧累积成漂移
+    fn advance(&mut self, now: Instant) -> Duration {
+        let target =
+            (now.saturating_duration_since(self.origin).as_secs_f64() * Self::RATE) as u64;
+        let ticks = target.saturating_sub(self.sent_ticks).max(1);
+        self.sent_ticks += ticks;
+        // 加半个刻度，抵消 packetizer 换算时的向下取整
+        Duration::from_secs_f64((ticks as f64 + 0.5) / Self::RATE)
+    }
+}
+
 /// 无缝切换时等待新管线首个关键帧的上限，超时则保留旧管线
 const SEAMLESS_SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -111,6 +138,7 @@ pub struct RtcSession {
     /// 该机器不支持两条管线短暂并存（如显卡编码会话数受限）
     seamless_unsupported: Arc<AtomicBool>,
     rate: Mutex<RateController>,
+    rtp_clock: Arc<std::sync::Mutex<RtpClock>>,
     active_display: Arc<Mutex<DisplayInfo>>,
     control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
     last_clipboard_hash: Arc<Mutex<String>>,
@@ -324,6 +352,7 @@ impl RtcSession {
             switching: Arc::new(AtomicBool::new(false)),
             seamless_unsupported: Arc::new(AtomicBool::new(false)),
             rate: Mutex::new(RateController::new()),
+            rtp_clock: Arc::new(std::sync::Mutex::new(RtpClock::new(Instant::now()))),
             active_display: Arc::new(Mutex::new(selected_display)),
             control_dc: Arc::new(Mutex::new(None)),
             last_clipboard_hash: Arc::new(Mutex::new(initial_clip_hash)),
@@ -880,7 +909,7 @@ impl RtcSession {
         let (cap_stop_tx, cap_stop_rx) = watch::channel(false);
         let mut forward_stop_rx = cap_stop_tx.subscribe();
 
-        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(2);
+        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(8);
         let _cap_handle = spawn_capture_pipeline(
             self.ffmpeg_path.clone(),
             settings.clone(),
@@ -897,7 +926,7 @@ impl RtcSession {
         let switching = Arc::clone(&self.switching);
         let seamless_unsupported = Arc::clone(&self.seamless_unsupported);
         let mut session_stop_rx = self.stop_tx.subscribe();
-        let nominal_frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
+        let rtp_clock = Arc::clone(&self.rtp_clock);
 
         let forward_task = tokio::spawn(async move {
             let mut first_frame = None;
@@ -936,7 +965,6 @@ impl RtcSession {
             let mut frames_in_window: u32 = 0;
             let mut bytes_in_window: usize = 0;
             let mut last_stats_at = Instant::now();
-            let mut last_frame_at: Option<Instant> = None;
 
             loop {
                 let frame = match first_frame.take() {
@@ -952,24 +980,23 @@ impl RtcSession {
                 };
                 let frame_len = frame.data.len();
                 let encoder_name = frame.encoder_name;
-                let now = Instant::now();
-                // 按真实挂钟帧间隔写入 RTP 时间戳，杜绝抖动缓冲膨胀导致的延迟拖影
-                let frame_duration = match last_frame_at {
-                    Some(prev) => now
-                        .saturating_duration_since(prev)
-                        .clamp(Duration::from_millis(2), Duration::from_millis(120)),
-                    None => {
-                        *active_encoder.lock().unwrap() = Some(encoder_name);
-                        nominal_frame_duration
-                    }
-                };
-                last_frame_at = Some(now);
-                let sample = Sample {
-                    data: frame.data,
-                    duration: frame_duration,
+                // 自动重启后可能换了编码器，每帧更新
+                *active_encoder.lock().unwrap() = Some(encoder_name);
+                // 按真实挂钟时间写入 RTP 时间戳。write_sample 会先用当前时间戳打包再累加时长，
+                // 因此先用空样本推进时钟，再以零时长发送本帧，否则时间戳会滞后一帧、被误判为抖动
+                let advance = Sample {
+                    duration: rtp_clock.lock().unwrap().advance(Instant::now()),
                     ..Default::default()
                 };
-                if let Err(e) = video_track.write_sample(&sample).await {
+                let sample = Sample {
+                    data: frame.data,
+                    ..Default::default()
+                };
+                let written = match video_track.write_sample(&advance).await {
+                    Ok(()) => video_track.write_sample(&sample).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = written {
                     warn!("写入 WebRTC 视频帧失败: {e}");
                     break;
                 }
@@ -1086,8 +1113,10 @@ impl RtcSession {
                             let Some(sess) = weak.upgrade() else { break; };
                             if sess.rate.lock().await.allow_keyframe(Instant::now()) {
                                 info!("[RTC {}] 控制端请求关键帧，立即补发", sess.session_id);
-                                // 不支持无缝切换时等待下一个周期关键帧（最多 1 秒），不中断画面
-                                sess.switch_capture_seamlessly().await;
+                                // 此时控制端画面已停住，不支持无缝切换就直接重启
+                                if !sess.switch_capture_seamlessly().await {
+                                    sess.start_or_restart_capture().await;
+                                }
                             }
                         }
                     },
@@ -1151,6 +1180,19 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+
+    #[test]
+    fn test_rtp_clock_follows_wall_clock_without_drift() {
+        let t0 = Instant::now();
+        let mut clock = RtpClock::new(t0);
+        let mut ticks = 0u64;
+        // 不均匀间隔 + 一次 5 秒停顿，累计时间戳仍与挂钟一致
+        for ms in [8.3, 16.6, 25.0, 33.1, 5033.1, 5041.4] {
+            let d = clock.advance(t0 + Duration::from_secs_f64(ms / 1000.0));
+            ticks += (d.as_secs_f64() * 90_000.0) as u64;
+            assert!((ticks as f64 / 90.0 - ms).abs() < 0.05, "{ticks} vs {ms}");
+        }
+    }
 
     #[test]
     fn test_loss_report_uses_cumulative_counts_across_window() {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,7 @@ import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 import 'package:desklink_client/services/storage_service.dart';
 import 'package:desklink_client/theme/apple_tokens.dart';
+import 'package:desklink_client/ui/draggable_grabber.dart';
 import 'package:desklink_client/ui/release_notes_markdown.dart';
 import 'package:desklink_client/ui/tactile_button.dart';
 
@@ -775,5 +777,65 @@ void main() {
         await root.delete(recursive: true);
       }
     }
+  });
+
+  testWidgets('收起的控制条小按钮可拖动、可点击，且不拦截其余画面区域', (tester) async {
+    var position = const Offset(0.5, 0);
+    var expanded = 0;
+    var behind = 0;
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => behind++,
+              ),
+              DraggableGrabber(
+                position: position,
+                onPositionChanged: (p) => setState(() => position = p),
+                child: TactileButton(
+                  key: const Key('grabber'),
+                  label: '120 FPS',
+                  onPressed: () => expanded++,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final grabber = find.byKey(const Key('grabber'));
+    final start = tester.getCenter(grabber);
+
+    // 拖动：位置跟随鼠标，不触发展开
+    await tester.dragFrom(start, const Offset(-200, 300),
+        kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    final moved = tester.getCenter(grabber) - start;
+    expect(moved.dx, closeTo(-200, 12));
+    expect(moved.dy, closeTo(300, 12));
+    expect(expanded, 0);
+
+    // 原位置让出，点击落到下层画面
+    await tester.tapAt(start);
+    await tester.pumpAndSettle();
+    expect(behind, 1);
+
+    // 点击（含轻微手抖）仍可展开
+    await tester.tap(grabber);
+    await tester.dragFrom(tester.getCenter(grabber), const Offset(3, 2),
+        kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(expanded, 2);
+
+    // 拖到边界外会停在画面内
+    await tester.dragFrom(tester.getCenter(grabber), const Offset(5000, 5000));
+    await tester.pumpAndSettle();
+    expect(position, const Offset(1, 1));
+    final screen = tester.getRect(find.byType(CupertinoApp));
+    expect(screen.contains(tester.getBottomRight(grabber)), isTrue);
   });
 }

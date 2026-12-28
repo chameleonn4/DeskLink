@@ -11,6 +11,7 @@ import '../services/key_mapper.dart';
 import '../services/remote_session_controller.dart';
 import '../theme/apple_tokens.dart';
 import 'display_privacy_sheet.dart';
+import 'draggable_grabber.dart';
 import 'file_transfer_sheet.dart';
 import 'tactile_button.dart';
 
@@ -46,6 +47,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   final TransformationController _zoomController = TransformationController();
 
   bool _toolbarExpanded = true;
+
+  /// 收起后小按钮的位置；static 使其在本次运行期间跨会话保留
+  static Offset _grabberPosition = const Offset(0.5, 0);
   bool _shortcutBarVisible = false;
   bool _ctrlLatched = false;
   bool _altLatched = false;
@@ -903,11 +907,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Center(
-                        child: _toolbarExpanded
-                            ? _buildExpandedToolbar(context)
-                            : _buildCollapsedGrabber(),
-                      ),
+                      if (_toolbarExpanded)
+                        Center(child: _buildExpandedToolbar(context)),
                       if (_controller.networkRecovering) ...[
                         const SizedBox(height: 8),
                         LiquidGlassSurface(
@@ -964,6 +965,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                 ),
               ),
             ),
+
+            // 收起后的小按钮可拖到任意位置，不遮挡远程画面顶部的标签页与菜单
+            if (!_toolbarExpanded)
+              DraggableGrabber(
+                position: _grabberPosition,
+                onPositionChanged: (p) => setState(() => _grabberPosition = p),
+                child: _buildCollapsedGrabber(),
+              ),
 
             // 3. Functional Layer: 可展开底部 Clear Liquid Glass 虚拟快捷键托盘
             if (connected && _shortcutBarVisible)
@@ -1091,7 +1100,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   Widget _buildCollapsedGrabber() {
     final isConnected = _controller.phase == SessionPhase.connected;
     return Semantics(
-      label: '展开控制条',
+      label: '展开控制条，可拖动',
       button: true,
       child: TactileButton(
         variant: TactileButtonVariant.secondary,

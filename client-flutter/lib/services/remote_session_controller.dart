@@ -209,6 +209,8 @@ class RemoteSessionController extends ChangeNotifier {
     await _cleanupConnectionOnly();
     _qualityPreset = profile.qualityPreset;
     if (!_rendererReady) {
+      // 解码后立即显示，不在抖动缓冲里等待；必须在首个 PeerConnection 创建前设置
+      await WebRTC.initialize(options: {'zeroPlayoutDelay': true});
       await remoteRenderer.initialize();
       _rendererReady = true;
     }

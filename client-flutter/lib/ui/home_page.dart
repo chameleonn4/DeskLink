@@ -316,7 +316,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           _AppleFormField(
                             label: '自定义本机显示名称（留空恢复系统默认名）',
                             controller: nameCtrl,
-                            placeholder: '例如：书房台式机 / BJH的LENOVO',
+                            placeholder: '例如：书房台式机 / user的笔记本',
                             isDark: isDark,
                           ),
                           const SizedBox(height: 12),

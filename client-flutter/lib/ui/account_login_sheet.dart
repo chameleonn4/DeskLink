@@ -178,7 +178,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                     context,
                     label: '账号名',
                     controller: _userCtrl,
-                    placeholder: '例如：bjh（至少 2 个字符）',
+                    placeholder: '例如：user（至少 2 个字符）',
                     isDark: isDark,
                   ),
                   if (_isRegister) ...[

@@ -1,5 +1,7 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
@@ -34,7 +36,7 @@ fn vbv_kbits(maxrate_kbps: u32, limit_bursts: bool) -> u32 {
     if limit_bursts {
         (maxrate_kbps / 15).clamp(200, 1200)
     } else {
-        (maxrate_kbps / 8).clamp(800, 2500)
+        (maxrate_kbps / 16).clamp(600, 1500)
     }
 }
 
@@ -338,9 +340,39 @@ fn find_start_codes(data: &[u8]) -> Vec<usize> {
     positions
 }
 
-/// 启动桌面抓屏与低延迟 H.264 硬件编码协程
-/// 优先使用 DXGI Desktop Duplication (ddagrab) + NVIDIA NVENC (h264_nvenc)
-/// 若环境不支持自动回退到 gdigrab + libx264 ultrafast
+/// 编码后端，按优先级排列。无独显的机器由核显 (Intel QSV / AMD AMF) 硬编，最后才用 CPU 软编
+const BACKENDS: [(&str, ArgsBuilder); 6] = [
+    ("h264_nvenc_zerocopy", build_nvenc_zerocopy_args),
+    ("h264_nvenc_fallback", build_nvenc_download_args),
+    ("h264_qsv", build_qsv_args),
+    ("h264_amf", build_amf_args),
+    ("libx264_ddagrab", build_x264_ddagrab_args),
+    ("libx264_fallback", build_x264_gdigrab_args),
+];
+type ArgsBuilder = fn(&StreamSettings) -> Vec<String>;
+
+/// 本机上次成功出画的硬件后端，下次优先使用，省去逐个试错。
+/// 软编不记录：硬编可能只是一时被占用，不能因此长期停留在软编
+static LAST_GOOD_BACKEND: AtomicUsize = AtomicUsize::new(0);
+
+/// 启动后迟迟没有首帧则换下一个后端
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+/// 抓屏会持续补帧，超过此时间没有任何帧说明抓屏已失效
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// 抓屏中断后先只重试原后端，避免桌面短暂不可用时误降级到软编
+const SAME_BACKEND_RETRY: Duration = Duration::from_secs(15);
+const RETRY_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Debug, PartialEq)]
+enum RunEnd {
+    Stopped,
+    /// 未产出任何帧
+    NoOutput,
+    /// 正常出画后中断（切换刷新率 / 分辨率、UAC 安全桌面、显卡驱动重置等）
+    Interrupted,
+}
+
+/// 启动桌面抓屏与低延迟 H.264 编码协程，抓屏中断后自动重启，直到被要求停止
 /// `only_encoder` 指定时只尝试该编码器（用于无缝切换：新管线启动失败时保留旧管线，而不是回退软编）
 pub fn spawn_capture_pipeline(
     ffmpeg_path: String,
@@ -350,319 +382,367 @@ pub fn spawn_capture_pipeline(
     mut stop_rx: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let backends = [
-            ("h264_nvenc_zerocopy", build_nvenc_zerocopy_args(&settings)),
-            ("h264_nvenc_fallback", build_nvenc_download_args(&settings)),
-            ("libx264_fallback", build_x264_args(&settings)),
-        ];
+        let mut current: Option<usize> = None;
+        let mut interrupted_at: Option<Instant> = None;
 
-        for (encoder_name, args) in backends {
-            if *stop_rx.borrow() {
-                break;
-            }
-            if only_encoder.is_some_and(|only| only != encoder_name) {
-                continue;
-            }
-            info!(
-                "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps",
-                settings.display_id, settings.fps, settings.bitrate_kbps
-            );
-
-            let mut cmd = Command::new(&ffmpeg_path);
-            cmd.args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    warn!("无法启动 FFmpeg ({ffmpeg_path}): {e}");
-                    continue;
-                }
+        loop {
+            let retry_same =
+                interrupted_at.is_some_and(|t: Instant| t.elapsed() < SAME_BACKEND_RETRY);
+            let candidates: Vec<usize> = match (only_encoder, current) {
+                (_, Some(i)) if retry_same => vec![i],
+                (Some(only), None) => BACKENDS
+                    .iter()
+                    .position(|(name, _)| *name == only)
+                    .into_iter()
+                    .collect(),
+                _ => backend_order(LAST_GOOD_BACKEND.load(Ordering::Relaxed)),
             };
 
-            let Some(mut stdout) = child.stdout.take() else {
-                continue;
-            };
-
-            if let Some(stderr) = child.stderr.take() {
-                let enc = encoder_name.to_string();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        if line.contains("Error")
-                            || line.contains("error")
-                            || line.contains("Cannot")
-                            || line.contains("failed")
-                        {
-                            warn!("[ffmpeg/{enc}] {line}");
-                        }
-                    }
-                });
-            }
-
-            let mut extractor = FlvAvcFrameExtractor::new();
-            let mut read_buf = vec![0u8; 64 * 1024];
-            let mut out_frames = Vec::with_capacity(8);
-            let mut produced_any = false;
-            // 若因网络拥塞触发丢帧，跳过后续损坏的 P 帧直到下一个 IDR 关键帧，彻底消除 H.264 拖影花屏
-            let mut awaiting_keyframe = false;
-
-            loop {
-                tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            let _ = child.kill().await;
-                            return;
-                        }
-                    }
-                    read_res = stdout.read(&mut read_buf) => {
-                        match read_res {
-                            Ok(0) => {
-                                warn!("采集管线 [{encoder_name}] EOF 退出");
-                                break;
-                            }
-                            Ok(n) => {
-                                out_frames.clear();
-                                extractor.push(&read_buf[..n], &mut out_frames);
-                                for (data, is_keyframe) in out_frames.drain(..) {
-                                    produced_any = true;
-                                    if awaiting_keyframe {
-                                        if !is_keyframe {
-                                            continue;
-                                        }
-                                        awaiting_keyframe = false;
-                                    }
-                                    let frame = EncodedFrame {
-                                        data,
-                                        is_keyframe,
-                                        encoder_name,
-                                    };
-                                    match frame_tx.try_send(frame) {
-                                        Ok(()) => {}
-                                        Err(mpsc::error::TrySendError::Full(_)) => {
-                                            awaiting_keyframe = true;
-                                        }
-                                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                                            let _ = child.kill().await;
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                error!("读取采集管线失败: {e}");
-                                break;
-                            }
-                        }
+            for i in candidates {
+                match run_backend(&ffmpeg_path, &settings, i, &frame_tx, &mut stop_rx).await {
+                    RunEnd::Stopped => return,
+                    RunEnd::NoOutput => {}
+                    RunEnd::Interrupted => {
+                        current = Some(i);
+                        interrupted_at = Some(Instant::now());
+                        break;
                     }
                 }
             }
 
-            let _ = child.kill().await;
-            if produced_any {
-                // 已正常运行后退出，不再切回软编
-                break;
+            if only_encoder.is_some() && current.is_none() {
+                return;
             }
-            warn!("采集管线 [{encoder_name}] 未能产出帧，尝试回退方案...");
+            tokio::select! {
+                _ = stop_rx.changed() => return,
+                _ = frame_tx.closed() => return,
+                _ = tokio::time::sleep(RETRY_DELAY) => {}
+            }
         }
     })
 }
 
-/// 纯 GPU D3D11 显存零拷贝极低延迟管线（无 avio 缓冲、0 帧前瞻、紧凑 VBV + 动态 VBR 防跨网拥塞）
-fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
-    let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
-    let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
-    let bufsize_kbps = vbv_kbits(maxrate_kbps, s.limit_bursts);
-    let gop = s.fps.clamp(30, 120).to_string();
-    let draw_mouse = if s.draw_mouse { 1 } else { 0 };
-    let filter = format!(
-        "ddagrab=output_idx={}:framerate={}:draw_mouse={}",
-        s.display_id, s.fps, draw_mouse
+fn is_software(encoder_name: &str) -> bool {
+    encoder_name.starts_with("libx264")
+}
+
+fn backend_order(first: usize) -> Vec<usize> {
+    std::iter::once(first)
+        .chain((0..BACKENDS.len()).filter(|i| *i != first))
+        .collect()
+}
+
+async fn run_backend(
+    ffmpeg_path: &str,
+    settings: &StreamSettings,
+    index: usize,
+    frame_tx: &mpsc::Sender<EncodedFrame>,
+    stop_rx: &mut watch::Receiver<bool>,
+) -> RunEnd {
+    let (encoder_name, build_args) = BACKENDS[index];
+    if *stop_rx.borrow() {
+        return RunEnd::Stopped;
+    }
+    info!(
+        "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps",
+        settings.display_id, settings.fps, settings.bitrate_kbps
     );
 
-    // 全档位统一使用最快零延迟 p1 预设（RTX 显卡单帧编码 <1.5ms），配合 FLV 零等待封包输出
-    let (preset, cq) = match s.quality_preset.as_str() {
-        "sharp_60" | "sharp_text" => ("p1", "20"),
-        "ultra_2k_120" => ("p1", "20"),
-        "balanced_120" => ("p1", "21"),
-        "low_bandwidth" => ("p1", "26"),
-        _ => ("p1", "21"),
+    let mut cmd = Command::new(ffmpeg_path);
+    cmd.args(build_args(settings))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    if !is_software(encoder_name) {
+        // 被控端 CPU 繁忙时仍按时抓屏；软编本身很吃 CPU，保持普通优先级
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
+        cmd.creation_flags(ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("无法启动 FFmpeg ({ffmpeg_path}): {e}");
+            return RunEnd::NoOutput;
+        }
     };
+    let Some(mut stdout) = child.stdout.take() else {
+        return RunEnd::NoOutput;
+    };
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if ["Error", "error", "Cannot", "failed"]
+                    .iter()
+                    .any(|k| line.contains(k))
+                {
+                    warn!("[ffmpeg/{encoder_name}] {line}");
+                }
+            }
+        });
+    }
 
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-fflags".into(),
-        "+nobuffer".into(),
-        "-flags".into(),
-        "+low_delay".into(),
-        "-filter_complex".into(),
-        filter,
-        "-c:v".into(),
-        "h264_nvenc".into(),
-        "-preset".into(),
-        preset.into(),
-        "-tune".into(),
-        "ull".into(),
-        "-zerolatency".into(),
-        "1".into(),
-        "-delay".into(),
-        "0".into(),
-        "-rc-lookahead".into(),
-        "0".into(),
-        "-no-scenecut".into(),
-        "1".into(),
-        "-spatial-aq".into(),
-        "0".into(),
-        "-temporal-aq".into(),
-        "0".into(),
-        "-rc".into(),
-        "vbr".into(),
-        "-cq".into(),
-        cq.into(),
+    let mut extractor = FlvAvcFrameExtractor::new();
+    let mut read_buf = vec![0u8; 64 * 1024];
+    let mut out_frames = Vec::with_capacity(8);
+    let mut produced_any = false;
+    let started = Instant::now();
+
+    let end = 'run: loop {
+        let timeout = if produced_any {
+            STALL_TIMEOUT
+        } else {
+            FIRST_FRAME_TIMEOUT.saturating_sub(started.elapsed())
+        };
+        let ended = if produced_any {
+            RunEnd::Interrupted
+        } else {
+            RunEnd::NoOutput
+        };
+        tokio::select! {
+            _ = stop_rx.changed() => break RunEnd::Stopped,
+            read_res = tokio::time::timeout(timeout, stdout.read(&mut read_buf)) => match read_res {
+                Err(_) => {
+                    warn!("采集管线 [{encoder_name}] {} 秒内没有新画面", timeout.as_secs());
+                    break ended;
+                }
+                Ok(Ok(0)) => {
+                    warn!("采集管线 [{encoder_name}] 已退出");
+                    break ended;
+                }
+                Ok(Err(e)) => {
+                    error!("读取采集管线失败: {e}");
+                    break ended;
+                }
+                Ok(Ok(n)) => {
+                    out_frames.clear();
+                    extractor.push(&read_buf[..n], &mut out_frames);
+                    for (data, is_keyframe) in out_frames.drain(..) {
+                        if !produced_any {
+                            produced_any = true;
+                            if !is_software(encoder_name) {
+                                LAST_GOOD_BACKEND.store(index, Ordering::Relaxed);
+                            }
+                        }
+                        let frame = EncodedFrame { data, is_keyframe, encoder_name };
+                        match frame_tx.try_send(frame) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                // 丢掉一帧后，后续 P 帧都无法正确解码：立即重启以获得新关键帧
+                                warn!("采集管线 [{encoder_name}] 发送积压，重启以获取关键帧");
+                                break 'run RunEnd::Interrupted;
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                break 'run RunEnd::Stopped;
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    };
+    let _ = child.kill().await;
+    end
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+/// 由屏幕刷新事件驱动的抓屏滤镜，再按时间槽限制到目标帧率。
+///
+/// ddagrab 自带的 framerate 靠 Sleep 定时，而 Windows 默认定时器精度约 15.6ms，
+/// 请求 120 帧实际只有 65 帧左右。framerate 设为 1000 后它不再睡眠，只等待桌面刷新。
+fn ddagrab_filter(s: &StreamSettings, fps: u32) -> String {
+    format!(
+        "ddagrab=output_idx={}:framerate=1000:draw_mouse={},\
+         select='isnan(prev_selected_t)+gt(floor(t*{fps}),floor(prev_selected_t*{fps}))'",
+        s.display_id,
+        u8::from(s.draw_mouse)
+    )
+}
+
+fn assemble(input: Vec<String>, codec: &[&str], rate: RateArgs, fps_args: &[&str]) -> Vec<String> {
+    let mut args = strings(&[
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-fflags",
+        "+nobuffer",
+        "-flags",
+        "+low_delay",
+    ]);
+    args.extend(input);
+    args.extend(strings(codec));
+    args.extend([
         "-b:v".into(),
-        format!("{target_kbps}k"),
+        format!("{}k", rate.target_kbps),
         "-maxrate".into(),
-        format!("{maxrate_kbps}k"),
+        format!("{}k", rate.max_kbps),
         "-bufsize".into(),
-        format!("{bufsize_kbps}k"),
+        format!("{}k", rate.vbv_kbits),
         "-g".into(),
-        gop,
+        (rate.fps * GOP_SECONDS).to_string(),
         "-bf".into(),
         "0".into(),
-        "-forced-idr".into(),
-        "1".into(),
-        "-profile:v".into(),
-        "main".into(),
-        "-level".into(),
-        "auto".into(),
-        "-flush_packets".into(),
-        "1".into(),
-        "-f".into(),
-        "flv".into(),
-        "pipe:1".into(),
+    ]);
+    // 必须显式声明帧率：编码器据此分配每帧码率，探测出错会把每帧压成灰屏
+    args.extend(strings(fps_args));
+    args.push(rate.fps.to_string());
+    args.extend(strings(&["-flush_packets", "1", "-f", "flv", "pipe:1"]));
+    args
+}
+
+/// 关键帧由控制端按需请求，周期关键帧只作兜底，间隔放长以减少周期性卡顿
+const GOP_SECONDS: u32 = 4;
+
+struct RateArgs {
+    fps: u32,
+    target_kbps: u32,
+    max_kbps: u32,
+    vbv_kbits: u32,
+}
+
+fn hardware_rate(s: &StreamSettings) -> RateArgs {
+    let max_kbps = s.bitrate_kbps.clamp(2000, 24000);
+    RateArgs {
+        fps: s.fps.max(1),
+        target_kbps: (max_kbps * 3 / 4).max(1500),
+        max_kbps,
+        vbv_kbits: vbv_kbits(max_kbps, s.limit_bursts),
+    }
+}
+
+/// CPU 软编 2K 120Hz 会占满处理器反而更卡，限制在 60 帧
+fn software_rate(s: &StreamSettings) -> RateArgs {
+    let max_kbps = s.bitrate_kbps.clamp(2000, 12000);
+    RateArgs {
+        fps: s.fps.clamp(1, 60),
+        target_kbps: max_kbps,
+        max_kbps,
+        vbv_kbits: vbv_kbits(max_kbps, s.limit_bursts),
+    }
+}
+
+fn ddagrab_input(s: &StreamSettings, fps: u32, suffix: &str) -> Vec<String> {
+    vec![
+        "-filter_complex".into(),
+        format!("{}{suffix}", ddagrab_filter(s, fps)),
     ]
 }
 
-/// 兼容回退管线（若多显卡/虚拟屏 D3D11 直通不兼容时经内存 NV12 送入 NVENC）
+const TO_NV12: &str = ",hwdownload,format=bgra,format=nv12";
+
+/// VBR + qmin：静止画面自动降到很低的码率，同时 VBV 能真正约束关键帧体积
+/// （此前的 -cq 会无视 VBV，2K 关键帧可达 800KB，每秒卡顿一次）
+fn nvenc_codec(qmin: &'static str) -> Vec<&'static str> {
+    vec![
+        "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0",
+        "-rc-lookahead", "0", "-no-scenecut", "1", "-spatial-aq", "0", "-temporal-aq", "0", "-rc",
+        "vbr", "-qmin", qmin, "-forced-idr", "1", "-profile:v", "main", "-level", "auto",
+    ]
+}
+
+fn qmin_for(s: &StreamSettings) -> &'static str {
+    if s.quality_preset == "low_bandwidth" {
+        "26"
+    } else {
+        "20"
+    }
+}
+
+/// N 卡：D3D11 显存零拷贝
+fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
+    let rate = hardware_rate(s);
+    let input = ddagrab_input(s, rate.fps, "");
+    assemble(input, &nvenc_codec(qmin_for(s)), rate, &["-fpsmax"])
+}
+
+/// N 卡，但显示器接在另一块显卡上：经内存中转
 fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
-    let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
-    let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
-    let bufsize_kbps = vbv_kbits(maxrate_kbps, s.limit_bursts);
-    let gop = s.fps.clamp(30, 120).to_string();
-    let draw_mouse = if s.draw_mouse { 1 } else { 0 };
-    let filter = format!(
-        "ddagrab=output_idx={}:framerate={}:draw_mouse={},hwdownload,format=bgra,format=nv12",
-        s.display_id, s.fps, draw_mouse
-    );
+    let rate = hardware_rate(s);
+    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    assemble(input, &nvenc_codec(qmin_for(s)), rate, &["-fpsmax"])
+}
 
+/// Intel 核显 / 独显
+fn build_qsv_args(s: &StreamSettings) -> Vec<String> {
+    let rate = hardware_rate(s);
+    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    let codec = [
+        "-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
+        "-forced_idr", "1", "-profile:v", "main",
+    ];
+    assemble(input, &codec, rate, &["-fpsmax"])
+}
+
+/// AMD 核显 / 独显
+fn build_amf_args(s: &StreamSettings) -> Vec<String> {
+    let rate = hardware_rate(s);
+    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    let codec = [
+        "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-rc", "vbr_peak",
+        "-latency", "1", "-async_depth", "1", "-frame_skipping", "0", "-filler_data", "0",
+        "-forced_idr", "1", "-qmin", qmin_for(s), "-profile:v", "main",
+    ];
+    assemble(input, &codec, rate, &["-fpsmax"])
+}
+
+fn x264_codec(s: &StreamSettings) -> Vec<&'static str> {
     vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-fflags".into(),
-        "+nobuffer".into(),
-        "-flags".into(),
-        "+low_delay".into(),
-        "-filter_complex".into(),
-        filter,
-        "-c:v".into(),
-        "h264_nvenc".into(),
-        "-preset".into(),
-        "p1".into(),
-        "-tune".into(),
-        "ull".into(),
-        "-zerolatency".into(),
-        "1".into(),
-        "-delay".into(),
-        "0".into(),
-        "-rc-lookahead".into(),
-        "0".into(),
-        "-no-scenecut".into(),
-        "1".into(),
-        "-rc".into(),
-        "vbr".into(),
-        "-cq".into(),
-        "22".into(),
-        "-b:v".into(),
-        format!("{target_kbps}k"),
-        "-maxrate".into(),
-        format!("{maxrate_kbps}k"),
-        "-bufsize".into(),
-        format!("{bufsize_kbps}k"),
-        "-g".into(),
-        gop,
-        "-bf".into(),
-        "0".into(),
-        "-forced-idr".into(),
-        "1".into(),
-        "-profile:v".into(),
-        "main".into(),
-        "-level".into(),
-        "auto".into(),
-        "-flush_packets".into(),
-        "1".into(),
-        "-f".into(),
-        "flv".into(),
-        "pipe:1".into(),
+        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-qmin", qmin_for(s),
+        "-x264-params", "repeat-headers=1",
     ]
 }
 
-fn build_x264_args(s: &StreamSettings) -> Vec<String> {
-    let bitrate = format!("{}k", s.bitrate_kbps.min(6000));
-    let bufsize = format!("{}k", (s.bitrate_kbps.min(6000) / 4).max(800));
-    let gop = s.fps.clamp(30, 120).to_string();
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-fflags".into(),
-        "+nobuffer".into(),
-        "-flags".into(),
-        "+low_delay".into(),
-        "-f".into(),
-        "gdigrab".into(),
-        "-framerate".into(),
-        s.fps.to_string(),
-        "-draw_mouse".into(),
-        if s.draw_mouse { "1" } else { "0" }.into(),
-        "-i".into(),
-        "desktop".into(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "ultrafast".into(),
-        "-tune".into(),
-        "zerolatency".into(),
-        "-b:v".into(),
-        bitrate.clone(),
-        "-maxrate".into(),
-        bitrate,
-        "-bufsize".into(),
-        bufsize,
-        "-g".into(),
-        gop,
-        "-bf".into(),
-        "0".into(),
-        "-x264-params".into(),
-        "repeat-headers=1".into(),
-        "-flush_packets".into(),
-        "1".into(),
-        "-f".into(),
-        "flv".into(),
-        "pipe:1".into(),
-    ]
+/// 没有可用的硬件编码器：桌面复制抓屏 + CPU 软编
+fn build_x264_ddagrab_args(s: &StreamSettings) -> Vec<String> {
+    let rate = software_rate(s);
+    let input = ddagrab_input(s, rate.fps, ",hwdownload,format=bgra,format=yuv420p");
+    assemble(input, &x264_codec(s), rate, &["-fpsmax"])
+}
+
+/// 最终兜底：GDI 抓屏 + CPU 软编
+fn build_x264_gdigrab_args(s: &StreamSettings) -> Vec<String> {
+    let rate = software_rate(s);
+    let mut input = strings(&["-f", "gdigrab", "-framerate"]);
+    input.push(rate.fps.to_string());
+    input.push("-draw_mouse".into());
+    input.push(u8::from(s.draw_mouse).to_string());
+    input.extend(strings(&["-i", "desktop", "-pix_fmt", "yuv420p"]));
+    assemble(input, &x264_codec(s), rate, &["-r"])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn value_of<'a>(args: &'a [String], key: &str) -> &'a str {
+        let i = args.iter().position(|a| a == key).expect(key);
+        &args[i + 1]
+    }
+
+    #[test]
+    fn test_every_backend_declares_frame_rate_to_encoder() {
+        // 回归：gdigrab 在 120Hz 下帧率探测出错，x264 误判为百万帧每秒而输出灰屏
+        let s = StreamSettings::default();
+        for (name, build) in BACKENDS {
+            let args = build(&s);
+            let software = is_software(name);
+            let key = if args.iter().any(|a| a == "-r") { "-r" } else { "-fpsmax" };
+            assert_eq!(value_of(&args, key), if software { "60" } else { "120" }, "{name}");
+            assert_eq!(args.last().unwrap(), "pipe:1");
+        }
+    }
+
+    #[test]
+    fn test_backend_order_starts_with_last_good_and_covers_all() {
+        assert_eq!(backend_order(0), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(backend_order(3), vec![3, 0, 1, 2, 4, 5]);
+    }
 
     #[test]
     fn test_annexb_au_splitter_groups_sps_pps_idr_and_splits_p_frame() {
