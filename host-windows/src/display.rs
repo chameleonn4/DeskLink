@@ -305,6 +305,93 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
     }]
 }
 
+/// 抓取某个显示器所需的定位信息
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureTarget {
+    /// 显示器所在显卡的 DXGI 序号，及其在该显卡上的输出序号
+    pub adapter: usize,
+    pub output: usize,
+    /// AMD 显卡的 DXGI 序号，供 AMF 编码器使用（不一定是显示器所在的显卡）
+    pub amd_adapter: Option<usize>,
+    /// 在虚拟桌面中的物理像素区域
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// 将显示器 id 解析为抓屏目标。每次启动抓屏时重新解析，以适应插拔与主副屏切换
+pub fn capture_target(display_id: usize) -> CaptureTarget {
+    let displays = enumerate_displays();
+    let d = displays.get(display_id).unwrap_or(&displays[0]);
+    let (outputs, amd_adapter) = query_dxgi();
+    make_capture_target(d, &outputs, amd_adapter)
+}
+
+/// DXGI 的输出顺序与本程序的显示器 id（主屏优先、从左到右）无关，必须按设备名匹配
+fn make_capture_target(
+    d: &DisplayInfo,
+    outputs: &[DxgiOutput],
+    amd_adapter: Option<usize>,
+) -> CaptureTarget {
+    let (adapter, output) = outputs
+        .iter()
+        .find(|(_, _, name)| *name == d.device_name)
+        .map(|(a, o, _)| (*a, *o))
+        .unwrap_or((0, d.id));
+    CaptureTarget {
+        adapter,
+        output,
+        amd_adapter,
+        left: d.left,
+        top: d.top,
+        width: d.width,
+        height: d.height,
+    }
+}
+
+/// (显卡序号, 输出序号, GDI 设备名)
+type DxgiOutput = (usize, usize, String);
+
+/// 列出所有显卡的输出，以及首个 AMD 显卡的序号
+#[cfg(windows)]
+fn query_dxgi() -> (Vec<DxgiOutput>, Option<usize>) {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
+    const VENDOR_AMD: u32 = 0x1002;
+    let mut list = Vec::new();
+    let mut amd = None;
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return (list, amd);
+        };
+        let mut a = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            if amd.is_none() && adapter.GetDesc1().is_ok_and(|d| d.VendorId == VENDOR_AMD) {
+                amd = Some(a as usize);
+            }
+            let mut o = 0;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                if let Ok(desc) = output.GetDesc() {
+                    list.push((
+                        a as usize,
+                        o as usize,
+                        utf16_slice_to_string(&desc.DeviceName),
+                    ));
+                }
+                o += 1;
+            }
+            a += 1;
+        }
+    }
+    (list, amd)
+}
+
+#[cfg(not(windows))]
+fn query_dxgi() -> (Vec<DxgiOutput>, Option<usize>) {
+    (Vec::new(), None)
+}
+
 #[cfg(windows)]
 pub fn virtual_desktop_bounds() -> VirtualDesktopBounds {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -339,6 +426,24 @@ mod tests {
     fn test_extract_pnp_id_from_device_path() {
         let p = r"\\?\DISPLAY#HKC2741#5&131b34d7&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
         assert_eq!(extract_pnp_id_from_device_path(p), "HKC2741");
+    }
+
+    #[test]
+    fn test_capture_target_matches_by_device_name_not_order() {
+        let mut d = enumerate_displays()[0].clone();
+        d.id = 1;
+        d.device_name = r"\\.\DISPLAY2".into();
+        (d.left, d.top, d.width, d.height) = (-2560, 0, 2560, 1440);
+        // 副屏接在第二块显卡的第一个输出上
+        let outputs = vec![
+            (0, 0, r"\\.\DISPLAY5".to_string()),
+            (1, 0, r"\\.\DISPLAY2".to_string()),
+            (1, 1, r"\\.\DISPLAY1".to_string()),
+        ];
+        let t = make_capture_target(&d, &outputs, None);
+        assert_eq!((t.adapter, t.output, t.left, t.width), (1, 0, -2560, 2560));
+        // DXGI 查不到时退回原有编号
+        assert_eq!(make_capture_target(&d, &[], None).output, 1);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::display::{capture_target, CaptureTarget};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -349,7 +350,7 @@ const BACKENDS: [(&str, ArgsBuilder); 6] = [
     ("libx264_ddagrab", build_x264_ddagrab_args),
     ("libx264_fallback", build_x264_gdigrab_args),
 ];
-type ArgsBuilder = fn(&StreamSettings) -> Vec<String>;
+type ArgsBuilder = fn(&StreamSettings, &CaptureTarget) -> Vec<String>;
 
 /// 本机上次成功出画的硬件后端，下次优先使用，省去逐个试错。
 /// 软编不记录：硬编可能只是一时被占用，不能因此长期停留在软编
@@ -443,13 +444,14 @@ async fn run_backend(
     if *stop_rx.borrow() {
         return RunEnd::Stopped;
     }
+    let target = capture_target(settings.display_id);
     info!(
-        "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps",
+        "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps {target:?}",
         settings.display_id, settings.fps, settings.bitrate_kbps
     );
 
     let mut cmd = Command::new(ffmpeg_path);
-    cmd.args(build_args(settings))
+    cmd.args(build_args(settings, &target))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -556,11 +558,11 @@ fn strings(args: &[&str]) -> Vec<String> {
 ///
 /// ddagrab 自带的 framerate 靠 Sleep 定时，而 Windows 默认定时器精度约 15.6ms，
 /// 请求 120 帧实际只有 65 帧左右。framerate 设为 1000 后它不再睡眠，只等待桌面刷新。
-fn ddagrab_filter(s: &StreamSettings, fps: u32) -> String {
+fn ddagrab_filter(s: &StreamSettings, t: &CaptureTarget, fps: u32) -> String {
     format!(
         "ddagrab=output_idx={}:framerate=1000:draw_mouse={},\
          select='isnan(prev_selected_t)+gt(floor(t*{fps}),floor(prev_selected_t*{fps}))'",
-        s.display_id,
+        t.output,
         u8::from(s.draw_mouse)
     )
 }
@@ -627,10 +629,15 @@ fn software_rate(s: &StreamSettings) -> RateArgs {
     }
 }
 
-fn ddagrab_input(s: &StreamSettings, fps: u32, suffix: &str) -> Vec<String> {
+fn ddagrab_input(s: &StreamSettings, t: &CaptureTarget, fps: u32, suffix: &str) -> Vec<String> {
     vec![
+        // 显示器可能不在第一块显卡上（多显卡、虚拟显示器），须在其所属显卡上抓屏
+        "-init_hw_device".into(),
+        format!("d3d11va=cap:{}", t.adapter),
+        "-filter_hw_device".into(),
+        "cap".into(),
         "-filter_complex".into(),
-        format!("{}{suffix}", ddagrab_filter(s, fps)),
+        format!("{}{suffix}", ddagrab_filter(s, t, fps)),
     ]
 }
 
@@ -655,23 +662,25 @@ fn qmin_for(s: &StreamSettings) -> &'static str {
 }
 
 /// N 卡：D3D11 显存零拷贝
-fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
+fn build_nvenc_zerocopy_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = hardware_rate(s);
-    let input = ddagrab_input(s, rate.fps, "");
+    let input = ddagrab_input(s, t, rate.fps, "");
     assemble(input, &nvenc_codec(qmin_for(s)), rate, &["-fpsmax"])
 }
 
-/// N 卡，但显示器接在另一块显卡上：经内存中转
-fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
+/// N 卡，但显示器接在另一块显卡上：经内存中转。
+/// 须显式指定编码设备，否则 ffmpeg 会把抓屏所用的显卡交给编码器而启动失败（AMF 同理）
+fn build_nvenc_download_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = hardware_rate(s);
-    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    let mut input = strings(&["-init_hw_device", "cuda=enc"]);
+    input.extend(ddagrab_input(s, t, rate.fps, TO_NV12));
     assemble(input, &nvenc_codec(qmin_for(s)), rate, &["-fpsmax"])
 }
 
 /// Intel 核显 / 独显
-fn build_qsv_args(s: &StreamSettings) -> Vec<String> {
+fn build_qsv_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = hardware_rate(s);
-    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    let input = ddagrab_input(s, t, rate.fps, TO_NV12);
     let codec = [
         "-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
         "-forced_idr", "1", "-profile:v", "main",
@@ -680,9 +689,15 @@ fn build_qsv_args(s: &StreamSettings) -> Vec<String> {
 }
 
 /// AMD 核显 / 独显
-fn build_amf_args(s: &StreamSettings) -> Vec<String> {
+fn build_amf_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = hardware_rate(s);
-    let input = ddagrab_input(s, rate.fps, TO_NV12);
+    let mut input = Vec::new();
+    if let Some(amd) = t.amd_adapter {
+        input.push("-init_hw_device".into());
+        input.push(format!("d3d11va=amd:{amd}"));
+        input.extend(strings(&["-init_hw_device", "amf=enc@amd"]));
+    }
+    input.extend(ddagrab_input(s, t, rate.fps, TO_NV12));
     let codec = [
         "-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-rc", "vbr_peak",
         "-latency", "1", "-async_depth", "1", "-frame_skipping", "0", "-filler_data", "0",
@@ -699,19 +714,28 @@ fn x264_codec(s: &StreamSettings) -> Vec<&'static str> {
 }
 
 /// 没有可用的硬件编码器：桌面复制抓屏 + CPU 软编
-fn build_x264_ddagrab_args(s: &StreamSettings) -> Vec<String> {
+fn build_x264_ddagrab_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = software_rate(s);
-    let input = ddagrab_input(s, rate.fps, ",hwdownload,format=bgra,format=yuv420p");
+    let input = ddagrab_input(s, t, rate.fps, ",hwdownload,format=bgra,format=yuv420p");
     assemble(input, &x264_codec(s), rate, &["-fpsmax"])
 }
 
 /// 最终兜底：GDI 抓屏 + CPU 软编
-fn build_x264_gdigrab_args(s: &StreamSettings) -> Vec<String> {
+fn build_x264_gdigrab_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
     let rate = software_rate(s);
     let mut input = strings(&["-f", "gdigrab", "-framerate"]);
     input.push(rate.fps.to_string());
     input.push("-draw_mouse".into());
     input.push(u8::from(s.draw_mouse).to_string());
+    // 不指定区域会抓取整个虚拟桌面，多显示器时所有屏幕会拼在一起
+    input.extend([
+        "-offset_x".into(),
+        t.left.to_string(),
+        "-offset_y".into(),
+        t.top.to_string(),
+        "-video_size".into(),
+        format!("{}x{}", t.width & !1, t.height & !1),
+    ]);
     input.extend(strings(&["-i", "desktop", "-pix_fmt", "yuv420p"]));
     assemble(input, &x264_codec(s), rate, &["-r"])
 }
@@ -725,12 +749,42 @@ mod tests {
         &args[i + 1]
     }
 
+    fn second_monitor() -> CaptureTarget {
+        CaptureTarget {
+            adapter: 1,
+            output: 2,
+            amd_adapter: Some(0),
+            left: 2560,
+            top: -100,
+            width: 1921,
+            height: 1080,
+        }
+    }
+
+    #[test]
+    fn test_every_backend_captures_only_selected_display() {
+        // 回归：gdigrab 抓取整个桌面，扩展模式下主副屏各占一半
+        for (name, build) in BACKENDS {
+            let args = build(&StreamSettings::default(), &second_monitor());
+            if args.iter().any(|a| a == "gdigrab") {
+                assert_eq!(value_of(&args, "-offset_x"), "2560");
+                assert_eq!(value_of(&args, "-offset_y"), "-100");
+                assert_eq!(value_of(&args, "-video_size"), "1920x1080");
+            } else {
+                assert!(args.iter().any(|a| a == "d3d11va=cap:1"), "{name}");
+                assert_eq!(value_of(&args, "-filter_hw_device"), "cap");
+                assert!(value_of(&args, "-filter_complex").starts_with("ddagrab=output_idx=2:"));
+            }
+        }
+    }
+
     #[test]
     fn test_every_backend_declares_frame_rate_to_encoder() {
         // 回归：gdigrab 在 120Hz 下帧率探测出错，x264 误判为百万帧每秒而输出灰屏
         let s = StreamSettings::default();
+        let target = second_monitor();
         for (name, build) in BACKENDS {
-            let args = build(&s);
+            let args = build(&s, &target);
             let software = is_software(name);
             let key = if args.iter().any(|a| a == "-r") { "-r" } else { "-fpsmax" };
             assert_eq!(value_of(&args, key), if software { "60" } else { "120" }, "{name}");
