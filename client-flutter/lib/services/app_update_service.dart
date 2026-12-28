@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.9';
+const String kAppVersion = '1.2.10';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -266,7 +266,8 @@ class ReleaseUpdateInfo {
       assetUrls[name] = url;
 
       final lower = name.toLowerCase();
-      if (lower == 'delta-manifest.json') {
+      // v2 清单仅由已修复 UTF-8 BOM + Base64 提权的客户端读取；旧版 v1.2.5~v1.2.8 自动安全走完整安装包升级
+      if (lower == 'delta-manifest-v2.json') {
         manifestUrl = url;
       } else if (lower.endsWith('setup.exe') && lower.contains('windows')) {
         assetName = name;
