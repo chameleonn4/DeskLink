@@ -657,4 +657,47 @@ void main() {
     expect(find.textContaining('发布页', findRichText: true), findsOneWidget);
     expect(find.textContaining('高对比模式下自动降级', findRichText: true), findsOneWidget);
   });
+
+  test('全屏与常规窗口自适应布局比例指标验证（1280×720 vs 2560×1440）', () {
+    final compact = WorkspaceLayoutMetrics.fromSize(const Size(1280, 720));
+    final fullscreen = WorkspaceLayoutMetrics.fromSize(const Size(2560, 1440));
+
+    expect(compact.uiScale, closeTo(1.0, 0.03));
+    expect(compact.largeControls, isFalse);
+    expect(fullscreen.uiScale, greaterThan(1.18));
+    expect(fullscreen.sidebarWidth, greaterThan(compact.sidebarWidth + 60));
+    expect(fullscreen.stageMaxWidth, greaterThan(compact.stageMaxWidth + 250));
+    expect(fullscreen.largeControls, isTrue);
+
+    // 确认增量脚本包含三级降权与存活校验拉起逻辑
+    final ps = AppUpdateService.buildApplyDeltaPs1(
+      clientPid: 1234,
+      installDir: r'C:\Program Files\DeskLink',
+      updateDir: r'C:\Temp\DeskLink',
+      planJsonPath: r'C:\Temp\DeskLink\plan.json',
+      logPath: r'C:\Temp\DeskLink\delta.log',
+    );
+    expect(ps, contains('explorer.exe'));
+    expect(ps, contains('-WindowStyle Normal'));
+  });
+
+  testWidgets('2K 全屏下浅色珠光玉与深色粉色极光主题均能无溢出渲染',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(2560, 1440);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    appThemeModeNotifier.value = AppThemeMode.oatmealLight;
+    await tester.pumpWidget(const DeskLinkApp());
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('全部设备'), findsWidgets);
+
+    appThemeModeNotifier.value = AppThemeMode.charcoalDark;
+    await tester.pumpAndSettle();
+    expect(find.text('全部设备'), findsWidgets);
+    appThemeModeNotifier.value = AppThemeMode.system;
+  });
 }

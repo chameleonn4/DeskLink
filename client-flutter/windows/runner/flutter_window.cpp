@@ -66,6 +66,10 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    if (HWND hwnd = this->GetHandle()) {
+      ::BringWindowToTop(hwnd);
+      ::SetForegroundWindow(hwnd);
+    }
   });
 
   flutter_controller_->ForceRedraw();

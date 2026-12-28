@@ -83,10 +83,11 @@ class _DeskLinkAppState extends State<DeskLinkApp> with WidgetsBindingObserver {
         final scaffoldBg =
             isDark ? AppleTokens.bgGroupedDark : AppleTokens.bgGroupedLight;
 
-        // 显式保留对应深浅色高对比语义字色，彻底杜绝浅色模式白字隐身或深色模式发灰问题
+        // 显式保留对应深浅色高对比语义字色，默认采用 Medium (w500) 饱满字重告别细瘦感
         final baseTextStyle = TextStyle(
           fontFamily: platformFont,
           fontFamilyFallback: AppleTokens.cjkFontFallback,
+          fontWeight: FontWeight.w500,
           color: labelColor,
           letterSpacing: 0,
         );

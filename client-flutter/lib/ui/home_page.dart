@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -1008,176 +1010,217 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  /// Windows 笔记本 / iPad Air：Apple HIG Split View（左侧六层液态玻璃侧边栏 + 右侧实心分组工作区）
+  /// Windows 笔记本 / iPad Air：Apple HIG Split View（左侧六层液态玻璃侧边栏 + 右侧自适应工作区）
   Widget _buildRegularSplitLayout(BuildContext context) {
     final computers = _accountService.computerDevices;
     final sess = _accountService.session;
+    final mq = MediaQuery.of(context);
+    final metrics = WorkspaceLayoutMetrics.fromSize(mq.size);
+    final scaledTextScaler =
+        TextScaler.linear(mq.textScaler.scale(1.0) * metrics.uiScale);
 
     return CupertinoPageScaffold(
       backgroundColor: AppleTokens.bgGrouped(context),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 柔和环境氛围光晕：为液态玻璃提供真实可折射与 180% 饱和提亮的底层光色
-          if (!_prefs.reduceTransparency)
-            const IgnorePointer(child: _LiquidGlassAmbientBackdrop()),
-          SafeArea(
-            child: Row(
-              children: [
-                // Functional Layer: 左侧六层液态玻璃侧边栏
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
-                  child: SizedBox(
-                    width: 276,
-                    child: LiquidGlassSurface(
-                      variant: LiquidGlassVariant.regular,
-                      reduceTransparency: _prefs.reduceTransparency,
-                      borderRadius:
-                          BorderRadius.circular(AppleTokens.radiusSidebar),
-                      padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // 账号胶囊头
-                      _AccountSidebarCard(
-                        session: sess,
-                        cloudConnected: _accountService.cloudConnected,
-                        onTap: _openAccountLogin,
-                        onSignOut: sess == null
-                            ? null
-                            : () => _accountService.signOut(),
-                      ),
-                      const SizedBox(height: 14),
-
-                      // 我的设备分组
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8, bottom: 6),
-                        child: Text(
-                          '我的设备',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppleTokens.label2(context),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: ListView(
+      child: MediaQuery(
+        data: mq.copyWith(textScaler: scaledTextScaler),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 动态主题画布：浅色为珠光白玉/贝母缓慢流动，深色为粉色渐变极光丝带缓慢起伏
+            if (!_prefs.reduceTransparency)
+              const IgnorePointer(child: _FlowingThemeBackdrop()),
+            SafeArea(
+              child: Row(
+                children: [
+                  // Functional Layer: 左侧六层液态玻璃侧边栏（随窗口宽度等比舒展）
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      metrics.outerPadding,
+                      metrics.outerPadding,
+                      0,
+                      metrics.outerPadding,
+                    ),
+                    child: SizedBox(
+                      width: metrics.sidebarWidth,
+                      child: LiquidGlassSurface(
+                        variant: LiquidGlassVariant.regular,
+                        reduceTransparency: _prefs.reduceTransparency,
+                        borderRadius:
+                            BorderRadius.circular(AppleTokens.radiusSidebar),
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            for (final d in computers)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 4),
-                                child: _SidebarAccountDeviceRow(
-                                  device: d,
-                                  selected: _section ==
-                                          _WorkspaceSection.deviceDetail &&
-                                      _selectedAccountDevice?.deviceId ==
-                                          d.deviceId,
-                                  onTap: () => setState(() {
-                                    _selectedAccountDeviceId = d.deviceId;
-                                    _section = _WorkspaceSection.deviceDetail;
-                                  }),
-                                ),
-                              ),
-                            _SidebarNavRow(
-                              icon: CupertinoIcons.square_grid_2x2_fill,
-                              label: '全部设备',
-                              badge: '${_accountService.allDevices.length}',
-                              selected:
-                                  _section == _WorkspaceSection.allDevices,
-                              onTap: () => setState(
-                                () => _section = _WorkspaceSection.allDevices,
-                              ),
+                            // 账号胶囊头
+                            _AccountSidebarCard(
+                              session: sess,
+                              cloudConnected: _accountService.cloudConnected,
+                              onTap: _openAccountLogin,
+                              onSignOut: sess == null
+                                  ? null
+                                  : () => _accountService.signOut(),
                             ),
                             const SizedBox(height: 14),
+
+                            // 我的设备分组
                             Padding(
                               padding: const EdgeInsets.only(left: 8, bottom: 6),
                               child: Text(
-                                '远程协助 / 手动连接',
+                                '我的设备',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                   color: AppleTokens.label2(context),
                                 ),
                               ),
                             ),
+                            Expanded(
+                              child: ListView(
+                                children: [
+                                  for (final d in computers)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: _SidebarAccountDeviceRow(
+                                        device: d,
+                                        selected: _section ==
+                                                _WorkspaceSection
+                                                    .deviceDetail &&
+                                            _selectedAccountDevice?.deviceId ==
+                                                d.deviceId,
+                                        onTap: () => setState(() {
+                                          _selectedAccountDeviceId = d.deviceId;
+                                          _section =
+                                              _WorkspaceSection.deviceDetail;
+                                        }),
+                                      ),
+                                    ),
+                                  _SidebarNavRow(
+                                    icon: CupertinoIcons.square_grid_2x2_fill,
+                                    label: '全部设备',
+                                    badge:
+                                        '${_accountService.allDevices.length}',
+                                    selected: _section ==
+                                        _WorkspaceSection.allDevices,
+                                    onTap: () => setState(
+                                      () => _section =
+                                          _WorkspaceSection.allDevices,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 8,
+                                      bottom: 6,
+                                    ),
+                                    child: Text(
+                                      '远程协助 / 手动连接',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppleTokens.label2(context),
+                                      ),
+                                    ),
+                                  ),
+                                  _SidebarNavRow(
+                                    icon: CupertinoIcons.link,
+                                    label: '手动地址连接',
+                                    badge: '${_manualHosts.length}',
+                                    selected: _section ==
+                                        _WorkspaceSection.manualAssist,
+                                    onTap: () => setState(
+                                      () => _section =
+                                          _WorkspaceSection.manualAssist,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              height: 0.5,
+                              color: AppleTokens.separator(context),
+                              margin: const EdgeInsets.symmetric(vertical: 10),
+                            ),
                             _SidebarNavRow(
-                              icon: CupertinoIcons.link,
-                              label: '手动地址连接',
-                              badge: '${_manualHosts.length}',
+                              icon: CupertinoIcons.slider_horizontal_3,
+                              label: '控制与无障碍偏好',
                               selected:
-                                  _section == _WorkspaceSection.manualAssist,
+                                  _section == _WorkspaceSection.settings,
                               onTap: () => setState(
-                                () => _section = _WorkspaceSection.manualAssist,
+                                () => _section = _WorkspaceSection.settings,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      Container(
-                        height: 0.5,
-                        color: AppleTokens.separator(context),
-                        margin: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      _SidebarNavRow(
-                        icon: CupertinoIcons.slider_horizontal_3,
-                        label: '控制与无障碍偏好',
-                        selected: _section == _WorkspaceSection.settings,
-                        onTap: () => setState(
-                          () => _section = _WorkspaceSection.settings,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+
+                  // Content Layer: 右侧纯实心 Apple 分组内容区（随窗口分辨率等比铺展）
+                  Expanded(
+                    child: switch (_section) {
+                      _WorkspaceSection.deviceDetail =>
+                        _buildAccountDeviceStage(context, metrics),
+                      _WorkspaceSection.allDevices =>
+                        _buildAllDevicesPane(context, metrics: metrics),
+                      _WorkspaceSection.manualAssist =>
+                        _buildManualAssistPane(context, metrics: metrics),
+                      _WorkspaceSection.settings => _buildSettingsBody(
+                          context,
+                          showTitle: true,
+                          metrics: metrics,
+                        ),
+                    },
+                  ),
+                ],
               ),
             ),
-
-            // Content Layer: 右侧纯实心 Apple 分组内容区
-            Expanded(
-              child: switch (_section) {
-                _WorkspaceSection.deviceDetail =>
-                  _buildAccountDeviceStage(context),
-                _WorkspaceSection.allDevices => _buildAllDevicesPane(context),
-                _WorkspaceSection.manualAssist =>
-                  _buildManualAssistPane(context),
-                _WorkspaceSection.settings =>
-                  _buildSettingsBody(context, showTitle: true),
-              },
+            // 右上角应用内更新推送浮层（检测到新版本自动亮起，支持应用内一键覆盖升级）
+            Positioned(
+              top: metrics.outerPadding,
+              right: metrics.outerPadding + 4,
+              child: SafeArea(
+                bottom: false,
+                left: false,
+                child: _buildTopRightUpdatePill(context),
+              ),
             ),
-              ],
-            ),
-          ),
-          // 右上角应用内更新推送浮层（检测到新版本自动亮起，支持应用内一键覆盖升级）
-          Positioned(
-            top: 12,
-            right: 16,
-            child: SafeArea(
-              bottom: false,
-              left: false,
-              child: _buildTopRightUpdatePill(context),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  /// 选中账号下某台电脑的大封面操作台（参考 UU 远控一键进入桌面 + 快捷功能条，以 Apple HIG 重新演绎）
-  Widget _buildAccountDeviceStage(BuildContext context) {
+  /// 选中账号下某台电脑的大封面操作台（随窗口分辨率自适应宽高与垂直视觉居中）
+  Widget _buildAccountDeviceStage(
+    BuildContext context,
+    WorkspaceLayoutMetrics metrics,
+  ) {
     final device = _selectedAccountDevice;
-    if (device == null) return _buildAllDevicesPane(context);
+    if (device == null) return _buildAllDevicesPane(context, metrics: metrics);
 
     final canConnect = device.hostOnline;
+    final actionBtnSize = metrics.largeControls
+        ? TactileButtonSize.regular
+        : TactileButtonSize.compact;
+    final actionBarPad = metrics.largeControls ? 14.0 : 12.0;
+    final actionBarRadius =
+        AppleTokens.concentricRadius(AppleTokens.radius22, actionBarPad);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 740),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+    return LayoutBuilder(
+      builder: (context, viewport) {
+        final minInnerH =
+            math.max(0.0, viewport.maxHeight - metrics.stagePadding * 2);
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(metrics.stagePadding),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minInnerH),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: metrics.stageMaxWidth),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
               // 顶部在线状态胶囊 + 设备名 + 规格说明
               Row(
                 children: [
@@ -1337,20 +1380,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ),
                       ),
 
-                      // 卡片底部 4 项拟物快捷操作栏（同心内缩 22 - 12 = 10）
+                      // 卡片底部 4 项拟物快捷操作栏（同心内缩并随大屏升级按钮尺寸）
                       Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: EdgeInsets.all(actionBarPad),
                         child: Row(
                           children: [
                             Expanded(
                               child: TactileButton(
                                 variant: TactileButtonVariant.secondary,
-                                size: TactileButtonSize.compact,
+                                size: actionBtnSize,
                                 expand: true,
-                                borderRadius: AppleTokens.concentricRadius(
-                                  AppleTokens.radius22,
-                                  12,
-                                ),
+                                borderRadius: actionBarRadius,
                                 leadingIcon: CupertinoIcons.folder,
                                 label: '文件传输',
                                 onPressed: canConnect
@@ -1361,16 +1401,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     : null,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: metrics.largeControls ? 10 : 8),
                             Expanded(
                               child: TactileButton(
                                 variant: TactileButtonVariant.secondary,
-                                size: TactileButtonSize.compact,
+                                size: actionBtnSize,
                                 expand: true,
-                                borderRadius: AppleTokens.concentricRadius(
-                                  AppleTokens.radius22,
-                                  12,
-                                ),
+                                borderRadius: actionBarRadius,
                                 leadingIcon: CupertinoIcons.eye,
                                 label: '观看模式',
                                 onPressed: canConnect
@@ -1381,16 +1418,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     : null,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: metrics.largeControls ? 10 : 8),
                             Expanded(
                               child: TactileButton(
                                 variant: TactileButtonVariant.secondary,
-                                size: TactileButtonSize.compact,
+                                size: actionBtnSize,
                                 expand: true,
-                                borderRadius: AppleTokens.concentricRadius(
-                                  AppleTokens.radius22,
-                                  12,
-                                ),
+                                borderRadius: actionBarRadius,
                                 leadingIcon: CupertinoIcons.shield,
                                 label: '隐私屏保',
                                 onPressed: canConnect
@@ -1401,16 +1435,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     : null,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: metrics.largeControls ? 10 : 8),
                             Expanded(
                               child: TactileButton(
                                 variant: TactileButtonVariant.tertiary,
-                                size: TactileButtonSize.compact,
+                                size: actionBtnSize,
                                 expand: true,
-                                borderRadius: AppleTokens.concentricRadius(
-                                  AppleTokens.radius22,
-                                  12,
-                                ),
+                                borderRadius: actionBarRadius,
                                 leadingIcon: CupertinoIcons.slider_horizontal_3,
                                 label: '偏好设置',
                                 onPressed: () => setState(
@@ -1429,20 +1460,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ),
       ),
+    ),
+  );
+      },
     );
   }
 
   /// 「全部设备」视图：按「电脑（带本机标签）」与「手机/平板」自动分组，支持 Windows 本机一键上线
-  Widget _buildAllDevicesPane(BuildContext context) {
+  Widget _buildAllDevicesPane(
+    BuildContext context, {
+    WorkspaceLayoutMetrics? metrics,
+  }) {
     final computers = _accountService.computerDevices;
     final mobiles = _accountService.mobileDevices;
     final loggedIn = _accountService.isLoggedIn;
+    final pad = metrics?.stagePadding ?? 24.0;
+    final maxW = metrics?.contentMaxWidth ?? 740.0;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(pad),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 740),
+          constraints: BoxConstraints(maxWidth: maxW),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1687,13 +1726,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   /// 保留传统手动输入 IP / 密码直连的入口（适合跨账号临时远程协助）
-  Widget _buildManualAssistPane(BuildContext context) {
+  Widget _buildManualAssistPane(
+    BuildContext context, {
+    WorkspaceLayoutMetrics? metrics,
+  }) {
     final host = _selectedManualHost;
+    final pad = metrics?.stagePadding ?? 24.0;
+    final maxW = metrics?.contentMaxWidth ?? 700.0;
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(pad),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 700),
+          constraints: BoxConstraints(maxWidth: maxW),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1809,12 +1853,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildSettingsBody(BuildContext context, {required bool showTitle}) {
+  Widget _buildSettingsBody(
+    BuildContext context, {
+    required bool showTitle,
+    WorkspaceLayoutMetrics? metrics,
+  }) {
     final labelColor = AppleTokens.label(context);
     final secondaryColor = AppleTokens.label2(context);
     final headerStyle = TextStyle(
       fontSize: 13,
-      fontWeight: FontWeight.w600,
+      fontWeight: FontWeight.w700,
       color: secondaryColor,
     );
     final footerStyle = TextStyle(
@@ -1824,33 +1872,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     final titleStyle = TextStyle(
       fontSize: 15,
-      fontWeight: FontWeight.w500,
+      fontWeight: FontWeight.w600,
       color: labelColor,
     );
     final subStyle = TextStyle(
       fontSize: 12.5,
       color: secondaryColor,
     );
+    final pad = metrics?.stagePadding ?? 24.0;
+    final maxW = metrics?.contentMaxWidth ?? 860.0;
 
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        if (showTitle)
-          Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 18),
-            child: Text(
-              '控制与无障碍偏好',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: labelColor,
-              ),
-            ),
-          ),
-        CupertinoListSection.insetGrouped(
-          backgroundColor: AppleTokens.bgGrouped(context),
-          margin: const EdgeInsets.only(bottom: 18),
-          header: Text('触控与外设输入', style: headerStyle),
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(pad),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxW),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (showTitle)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 18),
+                  child: Text(
+                    '控制与无障碍偏好',
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w700,
+                      color: labelColor,
+                    ),
+                  ),
+                ),
+              CupertinoListSection.insetGrouped(
+                backgroundColor: CupertinoColors.transparent,
+                margin: const EdgeInsets.only(bottom: 18),
+                header: Text('触控与外设输入', style: headerStyle),
           footer: Text(
             '外接蓝牙/妙控键盘、鼠标与 iPad 妙控板（含双指滚动）始终与手指触屏同时生效，无需手动切换。',
             style: footerStyle,
@@ -1900,7 +1955,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ],
         ),
         CupertinoListSection.insetGrouped(
-          backgroundColor: AppleTokens.bgGrouped(context),
+          backgroundColor: CupertinoColors.transparent,
           margin: const EdgeInsets.only(bottom: 18),
           header: Text('画面比例与隐私屏保', style: headerStyle),
           footer: Text(
@@ -1945,7 +2000,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         if (Platform.isWindows)
           CupertinoListSection.insetGrouped(
-            backgroundColor: AppleTokens.bgGrouped(context),
+            backgroundColor: CupertinoColors.transparent,
             margin: const EdgeInsets.only(bottom: 18),
             header: Text('启动与系统集成', style: headerStyle),
             footer: Text(
@@ -2027,7 +2082,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
         CupertinoListSection.insetGrouped(
-          backgroundColor: AppleTokens.bgGrouped(context),
+          backgroundColor: CupertinoColors.transparent,
           margin: EdgeInsets.zero,
           header: Text('显示与无障碍', style: headerStyle),
           footer: Text(
@@ -2081,7 +2136,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 18),
         CupertinoListSection.insetGrouped(
-          backgroundColor: AppleTokens.bgGrouped(context),
+          backgroundColor: CupertinoColors.transparent,
           margin: EdgeInsets.zero,
           header: Text('关于与软件更新', style: headerStyle),
           footer: Text(
@@ -2115,7 +2170,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ],
         ),
-      ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -3262,71 +3320,326 @@ class _AppleFormField extends StatelessWidget {
   }
 }
 
-/// 为液态玻璃侧边栏与浮层提供柔和可折射的环境光晕底色，右侧内容区保持克制通透
-class _LiquidGlassAmbientBackdrop extends StatelessWidget {
-  const _LiquidGlassAmbientBackdrop();
+/// 主题自适应缓慢流动背景画布：
+/// - 浅色主题（奶油白）：温润珠光白玉 / 淡青瓷 / 珍珠母贝柔和光泽缓慢流动
+/// - 深色主题（藏青亮粉）：深空藏青上的樱花粉 / 玫红 / 薰衣草紫渐变极光丝带缓慢起伏
+class _FlowingThemeBackdrop extends StatefulWidget {
+  const _FlowingThemeBackdrop();
+
+  @override
+  State<_FlowingThemeBackdrop> createState() => _FlowingThemeBackdropState();
+}
+
+class _FlowingThemeBackdropState extends State<_FlowingThemeBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    // 18 秒慢速自然流动周期，温润治愈不抢主界面注意力
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final shouldRun =
+        !reduceMotion && !Platform.environment.containsKey('FLUTTER_TEST');
+    if (shouldRun && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (!shouldRun && _controller.isAnimating) {
+      _controller.stop();
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = AppleTokens.isDark(context);
-    final topOrb = isDark
-        ? const Color(0x3D2D7FF9) // 深海蓝光晕
-        : const Color(0x38E58B5B); // 暖杏橙光晕
-    final bottomOrb = isDark
-        ? const Color(0x33FF5CA8) // 柔和洋红极光
-        : const Color(0x2E74B3CE); // 淡天青柔光
-    final cornerOrb = isDark
-        ? const Color(0x2434D399) // 翡翠微光
-        : const Color(0x2EEAC478); // 香槟暖金
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _FlowingThemeBackdropPainter(
+          isDark: isDark,
+          animation: _controller,
+        ),
+        child: const SizedBox.expand(),
+      ),
+    );
+  }
+}
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned(
-          left: -70,
-          top: -60,
-          child: Container(
-            width: 340,
-            height: 340,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [topOrb, topOrb.withValues(alpha: 0)],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          left: 20,
-          bottom: -90,
-          child: Container(
-            width: 360,
-            height: 360,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [bottomOrb, bottomOrb.withValues(alpha: 0)],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          right: -100,
-          top: -80,
-          child: Container(
-            width: 320,
-            height: 320,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [cornerOrb, cornerOrb.withValues(alpha: 0)],
-              ),
-            ),
-          ),
-        ),
+class _FlowingThemeBackdropPainter extends CustomPainter {
+  const _FlowingThemeBackdropPainter({
+    required this.isDark,
+    required this.animation,
+  }) : super(repaint: animation);
+
+  final bool isDark;
+  final Animation<double> animation;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 1 || size.height <= 1) return;
+    final t = animation.value * math.pi * 2.0;
+    if (isDark) {
+      _paintPinkAurora(canvas, size, t);
+    } else {
+      _paintPearlescentJade(canvas, size, t);
+    }
+  }
+
+  /// 白色主题：珠光白玉 + 淡青瓷 + 珍珠母贝温润慢速流动
+  void _paintPearlescentJade(Canvas canvas, Size size, double t) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    final diag = math.sqrt(w * w + h * h);
+
+    // 1. 羊脂白玉温润基底渐变
+    final basePaint = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset(0, h * (0.05 + 0.04 * math.sin(t))),
+        Offset(w, h * (0.95 - 0.04 * math.cos(t))),
+        const [
+          Color(0xFFF8F6EF), // 羊脂白玉
+          Color(0xFFF3EFE6), // 温润燕麦瓷
+          Color(0xFFEDF3F0), // 淡冰青玉尾韵
+        ],
+        const [0.0, 0.55, 1.0],
+      );
+    canvas.drawRect(rect, basePaint);
+
+    // 2. 四团缓慢漂移的珠光玉晕（青玉 / 贝母粉 / 玉白高光 / 月光香槟）
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.18 + 0.09 * math.cos(t)),
+        h * (0.24 + 0.10 * math.sin(t)),
+      ),
+      radius: diag * 0.36,
+      color: const Color(0x52BFE6D9), // 冰种淡青玉
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.78 + 0.08 * math.sin(t * 1.0 + 1.2)),
+        h * (0.22 + 0.09 * math.cos(t + 0.7)),
+      ),
+      radius: diag * 0.34,
+      color: const Color(0x4AF6D4CB), // 珍珠母贝粉晕
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.64 + 0.10 * math.cos(t + 2.4)),
+        h * (0.78 + 0.08 * math.sin(t + 1.8)),
+      ),
+      radius: diag * 0.38,
+      color: const Color(0x47C5E3EC), // 月白青瓷珠光
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.14 + 0.07 * math.sin(t + 3.1)),
+        h * (0.82 + 0.07 * math.cos(t + 2.1)),
+      ),
+      radius: diag * 0.30,
+      color: const Color(0x54F2E1C2), // 暖玉香槟柔光
+    );
+
+    // 3. 两道缓慢摇曳的丝绸珠光玉带（营造温润玉石内部的流动莹润感）
+    _drawSilkRibbon(
+      canvas,
+      size: size,
+      start: Offset(-w * 0.10, h * (0.70 + 0.08 * math.sin(t))),
+      ctrl1: Offset(w * (0.32 + 0.06 * math.cos(t)), h * (0.38 + 0.10 * math.sin(t + 0.8))),
+      ctrl2: Offset(w * (0.68 - 0.06 * math.sin(t)), h * (0.58 - 0.10 * math.cos(t))),
+      end: Offset(w * 1.10, h * (0.24 + 0.07 * math.cos(t + 0.5))),
+      strokeWidth: math.min(w, h) * 0.28,
+      blurSigma: math.min(w, h) * 0.11,
+      colors: const [
+        Color(0x00FFFFFF),
+        Color(0x6BFFFFFF), // 莹润玉白珠光
+        Color(0x4AD4EFE7), // 淡翡翠丝光
+        Color(0x42FBE0D8), // 贝母微粉
+        Color(0x00FFFFFF),
+      ],
+    );
+
+    _drawSilkRibbon(
+      canvas,
+      size: size,
+      start: Offset(-w * 0.08, h * (0.28 + 0.07 * math.cos(t + 1.1))),
+      ctrl1: Offset(w * (0.36 - 0.05 * math.sin(t)), h * (0.62 - 0.08 * math.cos(t))),
+      ctrl2: Offset(w * (0.72 + 0.05 * math.cos(t)), h * (0.26 + 0.08 * math.sin(t))),
+      end: Offset(w * 1.08, h * (0.66 - 0.06 * math.sin(t + 0.6))),
+      strokeWidth: math.min(w, h) * 0.22,
+      blurSigma: math.min(w, h) * 0.10,
+      colors: const [
+        Color(0x00FFFFFF),
+        Color(0x47E8F6F2),
+        Color(0x5EFFFDF8),
+        Color(0x00FFFFFF),
       ],
     );
   }
+
+  /// 深色主题：深空藏青上的梦幻粉色渐变极光缓慢流动
+  void _paintPinkAurora(Canvas canvas, Size size, double t) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    final diag = math.sqrt(w * w + h * h);
+
+    // 1. 深邃藏青紫夜空基底
+    final basePaint = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(w, h),
+        const [
+          Color(0xFF091222), // 深夜藏青
+          Color(0xFF101930), // 沉稳靛蓝
+          Color(0xFF1A1228), // 极光暮紫底蕴
+        ],
+        const [0.0, 0.55, 1.0],
+      );
+    canvas.drawRect(rect, basePaint);
+
+    // 2. 缓慢飘移的粉色 / 玫红 / 薰衣草紫大气极光光晕
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.16 + 0.09 * math.cos(t)),
+        h * (0.20 + 0.09 * math.sin(t)),
+      ),
+      radius: diag * 0.34,
+      color: const Color(0x4DFF5CA8), // 樱花亮粉
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.80 + 0.08 * math.sin(t + 1.0)),
+        h * (0.26 + 0.10 * math.cos(t + 0.6)),
+      ),
+      radius: diag * 0.36,
+      color: const Color(0x47E03E86), // 珊瑚玫粉
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.58 + 0.10 * math.cos(t + 2.2)),
+        h * (0.82 + 0.08 * math.sin(t + 1.7)),
+      ),
+      radius: diag * 0.38,
+      color: const Color(0x429B5DE5), // 极光紫罗兰
+    );
+    _drawSoftOrb(
+      canvas,
+      center: Offset(
+        w * (0.18 + 0.07 * math.sin(t + 2.8)),
+        h * (0.84 + 0.07 * math.cos(t + 2.3)),
+      ),
+      radius: diag * 0.28,
+      color: const Color(0x363B82F6), // 冰蓝极光衬色
+    );
+
+    // 3. 两条缓缓起伏的粉色渐变极光丝带
+    _drawSilkRibbon(
+      canvas,
+      size: size,
+      start: Offset(-w * 0.10, h * (0.64 + 0.09 * math.sin(t))),
+      ctrl1: Offset(w * (0.30 + 0.07 * math.cos(t)), h * (0.24 + 0.11 * math.sin(t + 0.9))),
+      ctrl2: Offset(w * (0.68 - 0.06 * math.sin(t)), h * (0.54 - 0.10 * math.cos(t))),
+      end: Offset(w * 1.12, h * (0.18 + 0.08 * math.cos(t + 0.4))),
+      strokeWidth: math.min(w, h) * 0.24,
+      blurSigma: math.min(w, h) * 0.10,
+      colors: const [
+        Color(0x00FF5CA8),
+        Color(0x52FF6EB4), // 霓虹樱花粉
+        Color(0x47FF94CC), // 柔粉高光带
+        Color(0x42B56BFF), // 紫罗兰极光过渡
+        Color(0x009B5DE5),
+      ],
+    );
+
+    _drawSilkRibbon(
+      canvas,
+      size: size,
+      start: Offset(-w * 0.08, h * (0.24 + 0.07 * math.cos(t + 1.4))),
+      ctrl1: Offset(w * (0.38 - 0.06 * math.sin(t)), h * (0.68 - 0.08 * math.cos(t))),
+      ctrl2: Offset(w * (0.74 + 0.06 * math.cos(t)), h * (0.30 + 0.09 * math.sin(t))),
+      end: Offset(w * 1.10, h * (0.74 - 0.07 * math.sin(t + 0.8))),
+      strokeWidth: math.min(w, h) * 0.18,
+      blurSigma: math.min(w, h) * 0.09,
+      colors: const [
+        Color(0x00E03E86),
+        Color(0x3D6366F1), // 深空靛紫
+        Color(0x4DFF6EB4), // 玫瑰粉波纹
+        Color(0x00FF6EB4),
+      ],
+    );
+  }
+
+  void _drawSoftOrb(
+    Canvas canvas, {
+    required Offset center,
+    required double radius,
+    required Color color,
+  }) {
+    final paint = Paint()
+      ..shader = ui.Gradient.radial(
+        center,
+        radius,
+        [color, color.withValues(alpha: 0)],
+      );
+    canvas.drawCircle(center, radius, paint);
+  }
+
+  void _drawSilkRibbon(
+    Canvas canvas, {
+    required Size size,
+    required Offset start,
+    required Offset ctrl1,
+    required Offset ctrl2,
+    required Offset end,
+    required double strokeWidth,
+    required double blurSigma,
+    required List<Color> colors,
+  }) {
+    final path = Path()
+      ..moveTo(start.dx, start.dy)
+      ..cubicTo(ctrl1.dx, ctrl1.dy, ctrl2.dx, ctrl2.dy, end.dx, end.dy);
+    final stops = List<double>.generate(
+      colors.length,
+      (i) => i / math.max(1, colors.length - 1),
+    );
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma)
+      ..shader = ui.Gradient.linear(start, end, colors, stops);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FlowingThemeBackdropPainter oldDelegate) =>
+      oldDelegate.isDark != isDark || oldDelegate.animation != animation;
 }
 
 /// 主题配色专用纯净物理拟物按键（无冗余图标：奶油白 / 藏青亮粉 / 跟随系统）

@@ -152,8 +152,8 @@ class _TactileButtonState extends State<TactileButton> {
                     fontSize: _fontSize,
                     fontWeight: widget.variant == TactileButtonVariant.primary ||
                             widget.variant == TactileButtonVariant.destructive
-                        ? FontWeight.w600
-                        : FontWeight.w500,
+                        ? FontWeight.w700
+                        : FontWeight.w600,
                     color: palette.fg,
                     height: 1.2,
                   ),

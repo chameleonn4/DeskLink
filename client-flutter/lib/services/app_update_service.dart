@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.11';
+const String kAppVersion = '1.2.12';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -930,7 +930,11 @@ try {
     }
     if (\$relaunch) {
         Stop-Process -Name 'desklink_client','desklink-host','ffmpeg' -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
+        for (\$w = 0; \$w -lt 20; \$w++) {
+            if (-not (Get-Process -Name 'desklink_client' -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        Start-Sleep -Milliseconds 300
     }
 
     \$stageDir = Join-Path \$updateDir 'stage'
@@ -984,8 +988,53 @@ try {
     if (\$relaunch) {
         \$clientExe = Join-Path \$installDir 'desklink_client.exe'
         if (Test-Path \$clientExe) {
-            Write-Log "relaunching \$clientExe"
-            Start-Process -FilePath \$clientExe -WorkingDirectory \$installDir
+            Start-Sleep -Milliseconds 400
+            \$launched = \$false
+
+            # 方式 1：通过 explorer.exe 降权拉起，确保从提权/隐藏脚本中可靠回到当前桌面用户会话并显示前台窗口
+            try {
+                Write-Log "relaunching via explorer.exe: \$clientExe"
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + \$clientExe + '"')
+                for (\$k = 0; \$k -lt 12; \$k++) {
+                    Start-Sleep -Milliseconds 250
+                    if (Get-Process -Name 'desklink_client' -ErrorAction SilentlyContinue) {
+                        \$launched = \$true
+                        break
+                    }
+                }
+            } catch {
+                Write-Log "explorer launch failed: \$(\$_.Exception.Message)"
+            }
+
+            # 方式 2：若未检测到存活进程，回退直接 Start-Process -WindowStyle Normal
+            if (-not \$launched) {
+                try {
+                    Write-Log "fallback relaunch via Start-Process: \$clientExe"
+                    Start-Process -FilePath \$clientExe -WorkingDirectory \$installDir -WindowStyle Normal
+                    for (\$k = 0; \$k -lt 12; \$k++) {
+                        Start-Sleep -Milliseconds 250
+                        if (Get-Process -Name 'desklink_client' -ErrorAction SilentlyContinue) {
+                            \$launched = \$true
+                            break
+                        }
+                    }
+                } catch {
+                    Write-Log "Start-Process launch failed: \$(\$_.Exception.Message)"
+                }
+            }
+
+            # 方式 3：终极兜底 cmd start
+            if (-not \$launched) {
+                try {
+                    Write-Log "fallback relaunch via cmd start: \$clientExe"
+                    Start-Process -FilePath 'cmd.exe' -WindowStyle Hidden -ArgumentList '/c','start','""','/D',('"' + \$installDir + '"'),('"' + \$clientExe + '"')
+                } catch {
+                    Write-Log "cmd start launch failed: \$(\$_.Exception.Message)"
+                }
+            }
+
+            \$alive = @(Get-Process -Name 'desklink_client' -ErrorAction SilentlyContinue)
+            Write-Log "relaunch result: launched=\$launched count=\$(\$alive.Count)"
         }
     }
 

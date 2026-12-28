@@ -16,13 +16,15 @@ final ValueNotifier<AppThemeMode> appThemeModeNotifier =
 class AppleTokens {
   AppleTokens._();
 
-  // 跨平台简体中文清晰字体族（根治 Windows 下日文回退与中文标点错位）
-  static const String windowsFontFamily = 'Microsoft YaHei UI';
+  // Windows 优先采用思源黑体（Noto Sans SC 可变字重，Medium/SemiBold 更饱满耐看），
+  // 回退微软雅黑解决旧版系统兼容；iOS / iPadOS / macOS 保持原生 SF Pro + PingFang SC
+  static const String windowsFontFamily = 'Noto Sans SC';
   static const List<String> cjkFontFallback = [
-    'Microsoft YaHei UI',
     'Noto Sans SC',
+    'Noto Sans SC Medium',
     'PingFang SC',
     'Microsoft YaHei',
+    'Microsoft YaHei UI',
     'Segoe UI',
   ];
 
@@ -207,6 +209,60 @@ class AppleTokens {
       r * brightness, g * brightness, (b + saturation) * brightness, 0, 0,
       0, 0, 0, 1, 0,
     ];
+  }
+}
+
+/// 跨窗口尺寸（1280×720 笔记本 ~ 2560×1440 / 4K 全屏桌面）自适应布局与字体缩放指标
+class WorkspaceLayoutMetrics {
+  const WorkspaceLayoutMetrics({
+    required this.uiScale,
+    required this.sidebarWidth,
+    required this.stageMaxWidth,
+    required this.contentMaxWidth,
+    required this.outerPadding,
+    required this.stagePadding,
+    required this.largeControls,
+  });
+
+  final double uiScale;
+  final double sidebarWidth;
+  final double stageMaxWidth;
+  final double contentMaxWidth;
+  final double outerPadding;
+  final double stagePadding;
+  final bool largeControls;
+
+  static WorkspaceLayoutMetrics fromSize(Size size) {
+    // 1280×720 基准为 1.0；1920×1080 约 1.12；2560×1440 全屏约 1.24
+    final wNorm = ((size.width - 1200.0) / 1360.0).clamp(0.0, 1.0);
+    final hNorm = ((size.height - 700.0) / 740.0).clamp(0.0, 1.0);
+    final factor = math.min(wNorm, hNorm);
+    final uiScale = 1.0 + 0.24 * factor;
+
+    // 侧边栏随窗口等比平滑扩展：1280px 下 276px，1920px 下 ~324px，2560px 全屏 ~372px
+    final sidebarWidth = (276.0 + 96.0 * factor).roundToDouble();
+    final outerPadding = (12.0 + 8.0 * factor).roundToDouble();
+    final paneW = math.max(480.0, size.width - sidebarWidth - outerPadding * 2);
+    final paneH = math.max(460.0, size.height - outerPadding * 2);
+
+    // 主设备大封面（16:9 封面 + 顶部状态 + 底部快捷栏）同时受宽和高约束，全屏下大气饱满且不溢出滚动
+    final maxWidthByPane = (paneW * 0.78).clamp(720.0, 1260.0);
+    final availableHeroH = math.max(320.0, paneH - (200.0 * uiScale));
+    final maxWidthByHeight = (availableHeroH * (16.0 / 9.0)).clamp(660.0, 1260.0);
+    final stageMaxWidth = math.min(maxWidthByPane, maxWidthByHeight);
+
+    final contentMaxWidth = (paneW * 0.76).clamp(740.0, 1140.0);
+    final stagePadding = (24.0 + 18.0 * factor).roundToDouble();
+
+    return WorkspaceLayoutMetrics(
+      uiScale: uiScale,
+      sidebarWidth: sidebarWidth,
+      stageMaxWidth: stageMaxWidth,
+      contentMaxWidth: contentMaxWidth,
+      outerPadding: outerPadding,
+      stagePadding: stagePadding,
+      largeControls: size.width >= 1600 && size.height >= 900,
+    );
   }
 }
 

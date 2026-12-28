@@ -93,7 +93,8 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Win
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\post-install-env.ps1"" -InstallDir ""{app}"" -InstallTailscale"; StatusMsg: "正在自动配置 VC++ 运行库与 Tailscale（请稍候）..."; Flags: runhidden waituntilterminated; Tasks: installtailscale and not addfirewall
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\post-install-env.ps1"" -InstallDir ""{app}"" -ConfigureFirewall"; StatusMsg: "正在自动配置 VC++ 运行库与 Windows 防火墙..."; Flags: runhidden waituntilterminated; Tasks: addfirewall and not installtailscale
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\post-install-env.ps1"" -InstallDir ""{app}"""; StatusMsg: "正在检查 VC++ 运行库环境..."; Flags: runhidden waituntilterminated; Tasks: not installtailscale and not addfirewall
-Filename: "{app}\desklink_client.exe"; WorkingDir: "{app}"; Description: "立即启动 DeskLink"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\desklink_client.exe"; WorkingDir: "{app}"; Description: "立即启动 DeskLink"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\desklink_client.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent runasoriginaluser
 Filename: "{app}\desklink_client.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent
 
 [UninstallRun]

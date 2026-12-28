@@ -7,8 +7,8 @@
 Windows 台式机（被控端） · Windows 笔记本 / iPad Air / iPhone（全原生控制端）
 
 <p>
-  <a href="https://github.com/chameleonn4/DeskLink/releases/latest/download/DeskLink-v1.2.11-Windows-x64-Setup.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_%E4%B8%8B%E8%BD%BD_DeskLink_Windows_%E5%AE%89%E8%A3%85%E5%90%91%E5%AF%BC-v1.2.11-C96442?style=for-the-badge" alt="下载 DeskLink Windows 图形安装向导" />
+  <a href="https://github.com/chameleonn4/DeskLink/releases/latest/download/DeskLink-v1.2.12-Windows-x64-Setup.exe">
+    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_%E4%B8%8B%E8%BD%BD_DeskLink_Windows_%E5%AE%89%E8%A3%85%E5%90%91%E5%AF%BC-v1.2.12-C96442?style=for-the-badge" alt="下载 DeskLink Windows 图形安装向导" />
   </a>
   &nbsp;
   <a href="https://github.com/chameleonn4/DeskLink/releases/latest">
@@ -29,7 +29,7 @@ Windows 台式机（被控端） · Windows 笔记本 / iPad Air / iPhone（全�
 无需手动安装 Rust、Flutter、FFmpeg 或配置防火墙，下载安装包一路「下一步」即可自动配齐全部环境：
 
 ### 方式一：下载标准 Windows 图形安装向导（推荐）
-1. 点击上方橙色按钮下载 **`DeskLink-v1.2.11-Windows-x64-Setup.exe`**。
+1. 点击上方橙色按钮下载 **`DeskLink-v1.2.12-Windows-x64-Setup.exe`**。
 2. 双击运行简体中文安装向导：
    - **自由选择安装路径**（默认 `C:\Program Files\DeskLink`，可点「浏览...」装到 `D:\DeskLink` 或任意盘符）
    - **自动检测补齐 Visual C++ 运行库**
@@ -99,7 +99,7 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File .\scripts\build-client-windows.ps1 -Mode release
 
 # 3. 编译图形安装向导 Setup.exe 与绿色便携包
-powershell -ExecutionPolicy Bypass -File .\scripts\package-release-windows.ps1 -Version v1.2.11
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release-windows.ps1 -Version v1.2.12
 ```
 
 iPad Air / iPhone 原生安装步骤请查阅 [docs/DEPLOYMENT_AND_IOS_BUILD.md](docs/DEPLOYMENT_AND_IOS_BUILD.md)。
