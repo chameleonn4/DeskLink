@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:cupertino_ui/cupertino_ui.dart';
 
@@ -421,6 +423,7 @@ class LiquidGlassSurface extends StatefulWidget {
         const BorderRadius.all(Radius.circular(AppleTokens.radiusModal)),
     this.padding,
     this.reduceTransparency = false,
+    this.animateRimLight,
   });
 
   final Widget child;
@@ -429,11 +432,17 @@ class LiquidGlassSurface extends StatefulWidget {
   final EdgeInsetsGeometry? padding;
   final bool reduceTransparency;
 
+  /// 是否开启边缘光缓慢动态流动；为 null 时自动启用（测试环境与系统“减弱动态效果”下自动静态）
+  final bool? animateRimLight;
+
   @override
   State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
 }
 
-class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
+class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _rimController;
+
   void _onShaderReady() {
     if (mounted) setState(() {});
   }
@@ -441,11 +450,51 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
   @override
   void initState() {
     super.initState();
+    // 12 秒柔和缓慢循环，模拟环境光沿液态玻璃曲面缓缓流转
+    _rimController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    );
     _LiquidGlassShaderCache.ensureLoaded(_onShaderReady);
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncRimAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidGlassSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reduceTransparency != widget.reduceTransparency ||
+        oldWidget.animateRimLight != widget.animateRimLight) {
+      _syncRimAnimation();
+    }
+  }
+
+  bool _shouldAnimateRim(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final highContrast =
+        MediaQuery.highContrastOf(context) || widget.reduceTransparency;
+    if (reduceMotion || highContrast) return false;
+    if (widget.animateRimLight != null) return widget.animateRimLight!;
+    return !Platform.environment.containsKey('FLUTTER_TEST');
+  }
+
+  void _syncRimAnimation() {
+    final shouldRun = _shouldAnimateRim(context);
+    if (shouldRun && !_rimController.isAnimating) {
+      _rimController.repeat();
+    } else if (!shouldRun && _rimController.isAnimating) {
+      _rimController.stop();
+      _rimController.value = 0.0;
+    }
+  }
+
+  @override
   void dispose() {
+    _rimController.dispose();
     _LiquidGlassShaderCache.removeListener(_onShaderReady);
     super.dispose();
   }
@@ -548,14 +597,17 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
               // Layer 02 + Layer 03（Impeller 上实时折射+色散）
               filter: _buildBackdropFilter(spec, approxSize),
               child: CustomPaint(
-                // Layer 03（棱镜边缘折射光带）+ Layer 04（着色）+ Layer 05（三道边缘光）
+                // Layer 03（棱镜边缘折射光带）+ Layer 04（着色）+ Layer 05（动态流动三道边缘光）
+                // 直接通过 repaint 监听动画控制器，仅重绘光影层而不触发子树重建
                 painter: _LiquidGlassSurfacePainter(
                   radius: radius,
                   spec: spec,
+                  animation: _rimController,
                 ),
                 foregroundPainter: _LiquidGlassRimLightPainter(
                   radius: radius,
                   spec: spec,
+                  animation: _rimController,
                 ),
                 child: Padding(
                   padding: widget.padding ?? EdgeInsets.zero,
@@ -570,15 +622,31 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
   }
 }
 
-/// 绘制液态玻璃底面着色（Layer 04）与左上角向内径向漫射光（Layer 05 漫射层）
+/// 构造绕画布中心旋转的列主序 4×4 变换矩阵（供 SweepGradient 无缝环绕旋转使用）
+Float64List _rotationAroundCenter(double cx, double cy, double angle) {
+  final c = math.cos(angle);
+  final s = math.sin(angle);
+  final tx = cx - cx * c + cy * s;
+  final ty = cy - cx * s - cy * c;
+  return Float64List.fromList(<double>[
+    c, s, 0, 0,
+    -s, c, 0, 0,
+    0, 0, 1, 0,
+    tx, ty, 0, 1,
+  ]);
+}
+
+/// 绘制液态玻璃底面着色（Layer 04）与缓慢呼吸流转的角部径向漫射光（Layer 05 漫射层）
 class _LiquidGlassSurfacePainter extends CustomPainter {
   const _LiquidGlassSurfacePainter({
     required this.radius,
     required this.spec,
-  });
+    required this.animation,
+  }) : super(repaint: animation);
 
   final double radius;
   final LiquidGlassSpec spec;
+  final Animation<double> animation;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -589,12 +657,17 @@ class _LiquidGlassSurfacePainter extends CustomPainter {
     // Layer 04: 半透明自适应着色
     canvas.drawRSuperellipse(rse, Paint()..color = spec.tintColor);
 
-    // Layer 05-C: 左上角向内漫射光 radial-gradient(at 0 0, white 30%, transparent 55%)
+    // Layer 05-C: 左上角向内漫射光随相位缓慢轻摆，呈现自然环境光流动
+    final theta = animation.value * math.pi * 2.0;
+    final sheenCenter = Offset(
+      size.width * (0.12 + 0.14 * math.cos(theta)),
+      size.height * (0.10 + 0.10 * math.sin(theta)),
+    );
     final sheenAlpha = spec.isDarkSurface ? 0.14 : 0.30;
     final maxDim = math.max(size.width, size.height);
     final sheenShader = ui.Gradient.radial(
-      Offset.zero,
-      maxDim * 0.62,
+      sheenCenter,
+      maxDim * 0.64,
       [
         Color.fromRGBO(255, 255, 255, sheenAlpha),
         Color.fromRGBO(255, 255, 255, sheenAlpha * 0.25),
@@ -604,11 +677,15 @@ class _LiquidGlassSurfacePainter extends CustomPainter {
     );
     canvas.drawRSuperellipse(rse, Paint()..shader = sheenShader);
 
-    // 底部极淡反射微光，呼应右下边缘反光
+    // 对侧柔和反射微光，与主漫射光形成 180° 缓慢对称呼应
+    final bottomCenter = Offset(
+      size.width * (0.88 - 0.14 * math.cos(theta)),
+      size.height * (0.90 - 0.10 * math.sin(theta)),
+    );
     final bottomGlowAlpha = spec.isDarkSurface ? 0.06 : 0.12;
     final bottomShader = ui.Gradient.radial(
-      Offset(size.width, size.height),
-      maxDim * 0.48,
+      bottomCenter,
+      maxDim * 0.50,
       [
         Color.fromRGBO(255, 255, 255, bottomGlowAlpha),
         const Color(0x00FFFFFF),
@@ -622,103 +699,130 @@ class _LiquidGlassSurfacePainter extends CustomPainter {
   bool shouldRepaint(covariant _LiquidGlassSurfacePainter oldDelegate) =>
       oldDelegate.radius != radius ||
       oldDelegate.spec.tintColor != spec.tintColor ||
-      oldDelegate.spec.isDarkSurface != spec.isDarkSurface;
+      oldDelegate.spec.isDarkSurface != spec.isDarkSurface ||
+      oldDelegate.animation != animation;
 }
 
-/// 绘制液态玻璃前景折射棱镜色散边（Layer 03 光学补偿）与三道高光边缘光（Layer 05）
+/// 绘制液态玻璃前景折射棱镜色散边（Layer 03 光学补偿）与缓慢动态流转的三道高光边缘光（Layer 05）
 class _LiquidGlassRimLightPainter extends CustomPainter {
   const _LiquidGlassRimLightPainter({
     required this.radius,
     required this.spec,
-  });
+    required this.animation,
+  }) : super(repaint: animation);
 
   final double radius;
   final LiquidGlassSpec spec;
+  final Animation<double> animation;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 4 || size.height <= 4) return;
     final rect = Offset.zero & size;
+    final center = rect.center;
     final isDark = spec.isDarkSurface;
 
-    // 1. Layer 03 光学边缘折射色散带（±15% 红/蓝偏折微光 + 向内厚玻璃内收光带）
+    // 初始起始角对准左上角（-135° = -3π/4），随 12s 周期缓慢环绕旋转
+    final baseAngle = -math.pi * 0.75 + animation.value * math.pi * 2.0;
+
+    // 1. Layer 03 动态棱镜色散折射带（红光略微超前 + 蓝青光对侧滞后，呈现 ±15% 光谱色散流动）
     final prismInset = 1.6;
     final prismRect = rect.deflate(prismInset);
     final prismR = math.max(1.0, radius - prismInset);
     final prismRse =
         RSuperellipse.fromRectAndRadius(prismRect, Radius.circular(prismR));
 
-    // 红光向左上内侧微偏，蓝青光向右下内侧微偏，形成极细腻的液态玻璃色散折射边
-    final chromaticShader = ui.Gradient.linear(
-      Offset.zero,
-      Offset(size.width, size.height),
+    final warmAlpha = isDark ? 0.16 : 0.13;
+    final coolAlpha = isDark ? 0.18 : 0.13;
+    final chromaticShader = ui.Gradient.sweep(
+      center,
       [
-        Color.fromRGBO(255, 138, 110, isDark ? 0.14 : 0.12),
+        Color.fromRGBO(255, 138, 110, warmAlpha),
         const Color(0x00FFFFFF),
         const Color(0x00FFFFFF),
-        Color.fromRGBO(96, 200, 255, isDark ? 0.16 : 0.12),
+        Color.fromRGBO(96, 200, 255, coolAlpha),
+        const Color(0x00FFFFFF),
+        const Color(0x00FFFFFF),
+        Color.fromRGBO(255, 138, 110, warmAlpha),
       ],
-      const [0.0, 0.24, 0.76, 1.0],
+      const [0.0, 0.16, 0.34, 0.50, 0.66, 0.84, 1.0],
+      ui.TileMode.clamp,
+      0.0,
+      math.pi * 2.0,
+      _rotationAroundCenter(center.dx, center.dy, baseAngle - 0.14),
     );
     canvas.drawRSuperellipse(
       prismRse,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
+        ..strokeWidth = 1.5
         ..shader = chromaticShader,
     );
 
-    // 2. Layer 05-A & 05-B: 主外边缘高光（左上强高光 #fff + 右下柔和反光 55%）
+    // 2. Layer 05-A & 05-B: 动态环绕主边缘高光（强主高光弧 + 180° 对侧柔和反光弧，首尾无缝衔接）
     final outerRect = rect.deflate(0.6);
     final outerR = math.max(1.0, radius - 0.6);
     final outerRse =
         RSuperellipse.fromRectAndRadius(outerRect, Radius.circular(outerR));
 
-    final topLeftAlpha = isDark ? 0.52 : 0.94;
-    final bottomRightAlpha = isDark ? 0.26 : 0.56;
-    final midAlpha = isDark ? 0.08 : 0.18;
+    final primaryAlpha = isDark ? 0.58 : 0.96;
+    final secondaryAlpha = isDark ? 0.30 : 0.58;
+    final ambientAlpha = isDark ? 0.08 : 0.18;
 
-    final rimGradient = ui.Gradient.linear(
-      Offset.zero,
-      Offset(size.width, size.height),
+    final rimGradient = ui.Gradient.sweep(
+      center,
       [
-        Color.fromRGBO(255, 255, 255, topLeftAlpha),
-        Color.fromRGBO(255, 255, 255, midAlpha),
-        Color.fromRGBO(255, 255, 255, midAlpha * 0.7),
-        Color.fromRGBO(255, 255, 255, bottomRightAlpha),
+        Color.fromRGBO(255, 255, 255, primaryAlpha),
+        Color.fromRGBO(255, 255, 255, ambientAlpha * 1.35),
+        Color.fromRGBO(255, 255, 255, ambientAlpha * 0.72),
+        Color.fromRGBO(255, 255, 255, secondaryAlpha),
+        Color.fromRGBO(255, 255, 255, ambientAlpha * 1.15),
+        Color.fromRGBO(255, 255, 255, ambientAlpha * 0.72),
+        Color.fromRGBO(255, 255, 255, primaryAlpha),
       ],
-      const [0.0, 0.36, 0.68, 1.0],
+      const [0.0, 0.14, 0.28, 0.50, 0.66, 0.82, 1.0],
+      ui.TileMode.clamp,
+      0.0,
+      math.pi * 2.0,
+      _rotationAroundCenter(center.dx, center.dy, baseAngle),
     );
     canvas.drawRSuperellipse(
       outerRse,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.25
+        ..strokeWidth = 1.3
         ..shader = rimGradient,
     );
 
-    // 3. Layer 05-D: 向内收缩一道柔光厚度环，强化厚玻璃块体积感
+    // 3. Layer 05-D: 向内收缩一道柔光厚度环，带轻微相位延迟形成液态玻璃折射层次
     final innerInset = 2.6;
     if (size.width > innerInset * 4 && size.height > innerInset * 4) {
       final innerRect = rect.deflate(innerInset);
       final innerR = math.max(1.0, radius - innerInset);
       final innerRse =
           RSuperellipse.fromRectAndRadius(innerRect, Radius.circular(innerR));
-      final innerRingShader = ui.Gradient.linear(
-        Offset.zero,
-        Offset(size.width, size.height),
+      final innerPrimary = isDark ? 0.16 : 0.36;
+      final innerSecondary = isDark ? 0.09 : 0.18;
+      final innerRingShader = ui.Gradient.sweep(
+        center,
         [
-          Color.fromRGBO(255, 255, 255, isDark ? 0.14 : 0.34),
+          Color.fromRGBO(255, 255, 255, innerPrimary),
           const Color(0x00FFFFFF),
-          Color.fromRGBO(255, 255, 255, isDark ? 0.08 : 0.16),
+          Color.fromRGBO(255, 255, 255, innerSecondary),
+          const Color(0x00FFFFFF),
+          Color.fromRGBO(255, 255, 255, innerPrimary),
         ],
-        const [0.0, 0.5, 1.0],
+        const [0.0, 0.24, 0.50, 0.76, 1.0],
+        ui.TileMode.clamp,
+        0.0,
+        math.pi * 2.0,
+        _rotationAroundCenter(center.dx, center.dy, baseAngle + 0.18),
       );
       canvas.drawRSuperellipse(
         innerRse,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.9
+          ..strokeWidth = 0.95
           ..shader = innerRingShader,
       );
     }
@@ -727,5 +831,6 @@ class _LiquidGlassRimLightPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiquidGlassRimLightPainter oldDelegate) =>
       oldDelegate.radius != radius ||
-      oldDelegate.spec.isDarkSurface != spec.isDarkSurface;
+      oldDelegate.spec.isDarkSurface != spec.isDarkSurface ||
+      oldDelegate.animation != animation;
 }

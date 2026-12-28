@@ -14,6 +14,7 @@ import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 import 'package:desklink_client/services/storage_service.dart';
 import 'package:desklink_client/theme/apple_tokens.dart';
+import 'package:desklink_client/ui/release_notes_markdown.dart';
 import 'package:desklink_client/ui/tactile_button.dart';
 
 void main() {
@@ -580,5 +581,80 @@ void main() {
         await root.delete(recursive: true);
       }
     }
+  });
+
+  testWidgets('LiquidGlassSurface 边缘光缓慢动态流动可平稳推进且遵循减弱动态设置',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Center(
+            child: LiquidGlassSurface(
+              animateRimLight: true,
+              padding: EdgeInsets.all(16),
+              child: Text('动态边缘光'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('动态边缘光'), findsOneWidget);
+
+    // 开启系统“减弱动态效果”时应自动停泊，pumpAndSettle 可立即收敛
+    await tester.pumpWidget(
+      const CupertinoApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: true),
+          child: CupertinoPageScaffold(
+            child: Center(
+              child: LiquidGlassSurface(
+                animateRimLight: true,
+                padding: EdgeInsets.all(16),
+                child: Text('静态无障碍边缘光'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('静态无障碍边缘光'), findsOneWidget);
+  });
+
+  testWidgets('ReleaseNotesMarkdownView 正确渲染标题、嵌套列表、粗体与行内代码，不泄露原始 ## 语法',
+      (WidgetTester tester) async {
+    const sampleMd = '''
+## DeskLink v1.2.11 更新说明
+
+### 视觉与交互升级
+- 启用 `LiquidGlassSurface` 缓慢动态边缘光：
+  - **旧版 `v1.2.10` 用户**可直接通过应用内增量更新完成升级；
+  - 支持 *斜体*、~~旧样式~~ 与 [发布页](https://github.com/chameleonn4/DeskLink/releases)。
+
+---
+> 提示：高对比模式下自动降级为静态实心边框。
+''';
+    await tester.pumpWidget(
+      const CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: SingleChildScrollView(
+            child: ReleaseNotesMarkdownView(markdown: sampleMd),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 不应出现原始 Markdown 标题符号 ## / ###
+    expect(find.textContaining('##'), findsNothing);
+    // 标题、列表项、行内代码胶囊与引用块均被正确解析展示
+    expect(find.text('DeskLink v1.2.11 更新说明', findRichText: true), findsOneWidget);
+    expect(find.text('视觉与交互升级', findRichText: true), findsOneWidget);
+    expect(find.text('LiquidGlassSurface'), findsOneWidget);
+    expect(find.text('v1.2.10'), findsOneWidget);
+    expect(find.textContaining('发布页', findRichText: true), findsOneWidget);
+    expect(find.textContaining('高对比模式下自动降级', findRichText: true), findsOneWidget);
   });
 }

@@ -9,6 +9,7 @@ import '../services/app_update_service.dart';
 import '../services/storage_service.dart';
 import '../theme/apple_tokens.dart';
 import 'account_login_sheet.dart';
+import 'release_notes_markdown.dart';
 import 'remote_session_page.dart';
 import 'tactile_button.dart';
 
@@ -2519,15 +2520,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               const SizedBox(height: 6),
                               ConstrainedBox(
                                 constraints:
-                                    const BoxConstraints(maxHeight: 180),
+                                    const BoxConstraints(maxHeight: 220),
                                 child: SingleChildScrollView(
-                                  child: Text(
-                                    rel.releaseNotes,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      height: 1.5,
-                                      color: subColor,
-                                    ),
+                                  child: ReleaseNotesMarkdownView(
+                                    markdown: rel.releaseNotes,
                                   ),
                                 ),
                               ),
@@ -2565,7 +2561,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        ClipRRect(
+                        ClipRSuperellipse(
                           borderRadius: BorderRadius.circular(999),
                           child: Container(
                             height: 8,

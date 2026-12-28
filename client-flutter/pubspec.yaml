@@ -1,7 +1,7 @@
 name: desklink_client
 description: DeskLink 全原生跨平台远程控制客户端（Windows / iPadOS / iOS），遵循 Apple HIG 与 Liquid Glass 设计体系。
 publish_to: 'none'
-version: 1.2.10+11
+version: 1.2.11+12
 
 environment:
   sdk: ^3.10.0
