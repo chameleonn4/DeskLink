@@ -700,4 +700,80 @@ void main() {
     expect(find.text('全部设备'), findsWidgets);
     appThemeModeNotifier.value = AppThemeMode.system;
   });
+
+  test('纯 Dart ZIP 解压器与 v3 增量清单解析验证（零 PowerShell 依赖）', () async {
+    final rel = ReleaseUpdateInfo.fromGitHubJson({
+      'tag_name': 'v1.2.13',
+      'name': 'v1.2.13',
+      'body': '## 测试',
+      'html_url': 'https://example.com',
+      'assets': [
+        {
+          'name': 'delta-manifest-v3.json',
+          'browser_download_url': 'https://example.com/delta-manifest-v3.json',
+          'size': 2048,
+        },
+        {
+          'name': 'DeskLink-v1.2.13-Windows-x64-Setup.exe',
+          'browser_download_url': 'https://example.com/setup.exe',
+          'size': 49000000,
+        },
+      ],
+    });
+    expect(rel, isNotNull);
+    expect(rel!.hasDeltaManifest, isTrue);
+
+    final root = await Directory.systemTemp.createTemp('desklink_zip_test_');
+    try {
+      final srcDir = Directory('${root.path}${Platform.pathSeparator}src');
+      await Directory('${srcDir.path}${Platform.pathSeparator}data')
+          .create(recursive: true);
+      await File('${srcDir.path}${Platform.pathSeparator}data${Platform.pathSeparator}app.so')
+          .writeAsString('native-updater-payload-v1.2.13');
+      await File('${srcDir.path}${Platform.pathSeparator}hello.txt')
+          .writeAsString('中文内容校验 OK');
+
+      final zipPath = '${root.path}${Platform.pathSeparator}test.zip';
+      if (Platform.isWindows) {
+        final res = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-Command',
+          "Compress-Archive -Path '${srcDir.path}\\*' -DestinationPath '$zipPath' -Force",
+        ]);
+        expect(res.exitCode, 0);
+
+        final outDir =
+            Directory('${root.path}${Platform.pathSeparator}解压 输出');
+        final count = AppUpdateService.extractZipToDirectory(
+          File(zipPath),
+          outDir,
+        );
+        expect(count, 2);
+        expect(
+          await File('${outDir.path}\\data\\app.so').readAsString(),
+          'native-updater-payload-v1.2.13',
+        );
+        expect(
+          await File('${outDir.path}\\hello.txt').readAsString(),
+          '中文内容校验 OK',
+        );
+      }
+
+      final job = AppUpdateService.buildNativeUpdateJobText(
+        clientPid: 999,
+        installDir: r'C:\Program Files\DeskLink',
+        stageDir: r'C:\Temp\stage',
+        logPath: r'C:\Temp\DeskLink-Delta-last.log',
+        version: '1.2.13',
+        files: const ['data/app.so', 'desklink_client.exe'],
+      );
+      expect(job, contains('pid=999'));
+      expect(job, contains('file=data/app.so'));
+      expect(job, contains('relaunch=1'));
+    } finally {
+      if (root.existsSync()) {
+        await root.delete(recursive: true);
+      }
+    }
+  });
 }

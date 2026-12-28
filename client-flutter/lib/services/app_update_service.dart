@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.12';
+const String kAppVersion = '1.2.13';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -266,8 +266,9 @@ class ReleaseUpdateInfo {
       assetUrls[name] = url;
 
       final lower = name.toLowerCase();
-      // v2 清单仅由已修复 UTF-8 BOM + Base64 提权的客户端读取；旧版 v1.2.5~v1.2.8 自动安全走完整安装包升级
-      if (lower == 'delta-manifest-v2.json') {
+      // v3 清单专供内置原生 Win32 C++ 更新器 (desklink_updater.exe) 的客户端使用；
+      // 旧版 v1.2.5~v1.2.12 将自动跳过 PowerShell 增量通道，安全走已修复静默重启的完整安装包完成一次性平滑升级
+      if (lower == 'delta-manifest-v3.json') {
         manifestUrl = url;
       } else if (lower.endsWith('setup.exe') && lower.contains('windows')) {
         assetName = name;
@@ -765,86 +766,76 @@ class AppUpdateService extends ChangeNotifier {
 
       _downloadProgress = 1.0;
       _phase = UpdatePhase.installing;
-      _statusDetail = '校验通过，正在应用增量文件并重启...';
+      _statusDetail = '校验通过，正在解压增量文件...';
       _safeNotify();
 
       final installDir = File(Platform.resolvedExecutable).parent;
-      final needsAdmin = !_isDirectoryWritable(installDir);
-
-      final changedFilesJsonPath =
-          '${updateDir.path}${Platform.pathSeparator}changed_files.json';
-      await File(changedFilesJsonPath).writeAsBytes(
-        utf8.encode(
-          jsonEncode({
-            'version': release.version,
-            'zips': downloadedZipPaths,
-            'files': plan.changedFiles.map((f) => f.path).toList(),
-          }),
-        ),
+      final bundledUpdater = File(
+        '${installDir.path}${Platform.pathSeparator}desklink_updater.exe',
       );
+      if (!bundledUpdater.existsSync()) {
+        // 极端开发环境下缺少独立更新器时自动回退完整安装包
+        await downloadAndInstallWindowsUpdate();
+        return;
+      }
+
+      // 纯 Dart 原生解压所有增量模块包到临时 stage 目录（零 PowerShell 依赖，杜绝安全软件拦截）
+      final stageDir =
+          Directory('${updateDir.path}${Platform.pathSeparator}stage');
+      if (stageDir.existsSync()) {
+        stageDir.deleteSync(recursive: true);
+      }
+      stageDir.createSync(recursive: true);
+
+      await Isolate.run(() {
+        for (final zipPath in downloadedZipPaths) {
+          extractZipToDirectory(File(zipPath), stageDir);
+        }
+      });
+
+      _statusDetail = '正在启动原生更新器覆盖文件并重启...';
+      _safeNotify();
+
+      final needsAdmin = !_isDirectoryWritable(installDir);
+      final tempUpdaterPath =
+          '${updateDir.path}${Platform.pathSeparator}desklink_updater.exe';
+      await bundledUpdater.copy(tempUpdaterPath);
 
       final logPath =
           '$tempRoot${Platform.pathSeparator}DeskLink-Delta-last.log';
-      final scriptPath =
-          '${updateDir.path}${Platform.pathSeparator}apply-delta.ps1';
-      // 必须写入 UTF-8 BOM (EF BB BF)，否则中文 Windows PowerShell 5.1 会按 GBK 解码导致中文路径/脚本语法崩溃！
-      final scriptText = buildApplyDeltaPs1(
+      final jobPath =
+          '${updateDir.path}${Platform.pathSeparator}update-job.txt';
+      final jobText = buildNativeUpdateJobText(
         clientPid: pid,
         installDir: installDir.path,
-        updateDir: updateDir.path,
-        planJsonPath: changedFilesJsonPath,
+        stageDir: stageDir.path,
         logPath: logPath,
+        version: release.version,
+        files: plan.changedFiles.map((f) => f.path).toList(),
       );
-      await File(scriptPath).writeAsBytes([
+      await File(jobPath).writeAsBytes([
         0xEF,
         0xBB,
         0xBF,
-        ...utf8.encode(scriptText),
+        ...utf8.encode(jobText),
       ]);
 
-      if (needsAdmin) {
-        // 使用 UTF-16LE Base64 -EncodedCommand 彻底规避引号与中文/空格路径转义问题，并等待 UAC 确认结果
-        final escapedPsPath = scriptPath.replaceAll("'", "''");
-        final launchCmd =
-            "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"$escapedPsPath\"'";
-        final launchRes = await Process.run(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-ExecutionPolicy',
-            'Bypass',
-            '-WindowStyle',
-            'Hidden',
-            '-EncodedCommand',
-            encodePowerShellCommand(launchCmd),
-          ],
-        );
-        if (launchRes.exitCode != 0) {
-          throw ProcessException(
-            'powershell.exe',
-            const ['RunAs'],
-            '未授予管理员权限（已取消 UAC），无法覆盖安装目录文件',
-            launchRes.exitCode,
-          );
-        }
-      } else {
-        // 用户目录 / 便携目录直接免 UAC 秒级覆盖
-        await Process.start(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-ExecutionPolicy',
-            'Bypass',
-            '-WindowStyle',
-            'Hidden',
-            '-File',
-            scriptPath,
-          ],
-          mode: ProcessStartMode.detached,
+      // 通过 Win32 原生 ShellExecuteExW(runas) / CreateProcessW 拉起独立原生更新器，零脚本无拦截
+      try {
+        await _windowChannel.invokeMethod<bool>('launchDeltaUpdater', {
+          'updaterExe': tempUpdaterPath,
+          'jobPath': jobPath,
+          'requireAdmin': needsAdmin,
+        });
+      } on PlatformException catch (e) {
+        throw ProcessException(
+          'desklink_updater.exe',
+          const ['--apply-delta'],
+          e.message ?? '拉起原生更新器失败',
         );
       }
 
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
       try {
         await _windowChannel.invokeMethod<void>('exitApp');
       } catch (_) {
@@ -875,6 +866,127 @@ class AppUpdateService extends ChangeNotifier {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 生成原生 C++ 更新器（desklink_updater.exe --apply-delta）的 UTF-8 任务清单
+  static String buildNativeUpdateJobText({
+    required int clientPid,
+    required String installDir,
+    required String stageDir,
+    required String logPath,
+    required String version,
+    required List<String> files,
+    bool relaunch = true,
+  }) {
+    final buf = StringBuffer()
+      ..writeln('pid=$clientPid')
+      ..writeln('installDir=$installDir')
+      ..writeln('stageDir=$stageDir')
+      ..writeln('logPath=$logPath')
+      ..writeln('version=$version')
+      ..writeln('relaunch=${relaunch ? 1 : 0}');
+    for (final f in files) {
+      buf.writeln('file=$f');
+    }
+    return buf.toString();
+  }
+
+  /// 纯 Dart 标准 ZIP 解压器（支持 Store / Deflate，带路径穿越防护，零 PowerShell/外部进程依赖）
+  static int extractZipToDirectory(File zipFile, Directory targetDir) {
+    final bytes = zipFile.readAsBytesSync();
+    if (bytes.length < 22) {
+      throw FileSystemException('ZIP 文件损坏（长度不足）', zipFile.path);
+    }
+    final bd = ByteData.sublistView(bytes);
+
+    // 反向查找 End-of-Central-Directory (0x06054b50)
+    final minOffset = bytes.length > 65557 ? bytes.length - 65557 : 0;
+    var eocdOffset = -1;
+    for (var i = bytes.length - 22; i >= minOffset; i--) {
+      if (bd.getUint32(i, Endian.little) == 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) {
+      throw FileSystemException('无效的 ZIP 归档（未找到 EOCD）', zipFile.path);
+    }
+
+    final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
+    final cdOffset = bd.getUint32(eocdOffset + 16, Endian.little);
+    if (!targetDir.existsSync()) {
+      targetDir.createSync(recursive: true);
+    }
+
+    final rawInflater = ZLibDecoder(raw: true);
+    var pos = cdOffset;
+    var extractedCount = 0;
+
+    for (var idx = 0; idx < totalEntries; idx++) {
+      if (pos + 46 > bytes.length ||
+          bd.getUint32(pos, Endian.little) != 0x02014b50) {
+        throw FileSystemException('ZIP 中央目录头损坏', zipFile.path);
+      }
+
+      final method = bd.getUint16(pos + 10, Endian.little);
+      final compSize = bd.getUint32(pos + 20, Endian.little);
+      final nameLen = bd.getUint16(pos + 28, Endian.little);
+      final extraLen = bd.getUint16(pos + 30, Endian.little);
+      final commentLen = bd.getUint16(pos + 32, Endian.little);
+      final localOffset = bd.getUint32(pos + 42, Endian.little);
+
+      final rawName = utf8.decode(
+        Uint8List.sublistView(bytes, pos + 46, pos + 46 + nameLen),
+        allowMalformed: true,
+      );
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      final normalized = rawName.replaceAll('\\', '/');
+      if (normalized.isEmpty || normalized.endsWith('/')) continue;
+
+      final segments = normalized.split('/');
+      if (normalized.startsWith('/') ||
+          normalized.contains(':') ||
+          segments.any((s) => s == '..' || s.isEmpty)) {
+        continue;
+      }
+
+      if (localOffset + 30 > bytes.length ||
+          bd.getUint32(localOffset, Endian.little) != 0x04034b50) {
+        throw FileSystemException('ZIP 本地文件头损坏：$normalized', zipFile.path);
+      }
+      final localNameLen = bd.getUint16(localOffset + 26, Endian.little);
+      final localExtraLen = bd.getUint16(localOffset + 28, Endian.little);
+      final dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      final dataEnd = dataStart + compSize;
+      if (dataEnd > bytes.length) {
+        throw FileSystemException('ZIP 条目数据越界：$normalized', zipFile.path);
+      }
+
+      final compressed = Uint8List.sublistView(bytes, dataStart, dataEnd);
+      final List<int> plain;
+      if (method == 0) {
+        plain = compressed;
+      } else if (method == 8) {
+        plain = rawInflater.convert(compressed);
+      } else {
+        throw FileSystemException(
+          '不支持的 ZIP 压缩算法 ($method)：$normalized',
+          zipFile.path,
+        );
+      }
+
+      final outFile = File(
+        '${targetDir.path}${Platform.pathSeparator}${segments.join(Platform.pathSeparator)}',
+      );
+      if (!outFile.parent.existsSync()) {
+        outFile.parent.createSync(recursive: true);
+      }
+      outFile.writeAsBytesSync(plain, flush: true);
+      extractedCount++;
+    }
+
+    return extractedCount;
   }
 
   /// 将 PowerShell 命令编码为 UTF-16LE Base64，供 -EncodedCommand 安全传递（免疫空格/引号/中文路径）

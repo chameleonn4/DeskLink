@@ -52,6 +52,7 @@ if (!(Test-Path $InstallDir)) {
 
 $copyItems = @(
     "desklink_client.exe",
+    "desklink_updater.exe",
     "desklink-host.exe",
     "ffmpeg.exe",
     "flutter_windows.dll",

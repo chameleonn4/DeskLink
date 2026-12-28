@@ -7,6 +7,7 @@
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "delta_updater.h"
 #include "resource.h"
 
 namespace {
@@ -133,6 +134,52 @@ void FlutterWindow::SetupTrayChannel() {
           }
           result->Error("INVALID_ARGS",
                         "Expected bool for setSystemKeyCapture");
+          return;
+        }
+        if (call.method_name() == "launchDeltaUpdater") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (!args) {
+            result->Error("INVALID_ARGS", "Expected map for launchDeltaUpdater");
+            return;
+          }
+          auto get_str = [&](const char* key) -> std::string {
+            auto it = args->find(flutter::EncodableValue(key));
+            if (it == args->end()) return {};
+            const auto* s = std::get_if<std::string>(&it->second);
+            return s ? *s : std::string{};
+          };
+          auto utf8_to_wide = [](const std::string& utf8) -> std::wstring {
+            if (utf8.empty()) return {};
+            int n = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                          static_cast<int>(utf8.size()),
+                                          nullptr, 0);
+            if (n <= 0) return {};
+            std::wstring w(static_cast<size_t>(n), L'\0');
+            ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                  static_cast<int>(utf8.size()), &w[0], n);
+            return w;
+          };
+          std::wstring updater_exe = utf8_to_wide(get_str("updaterExe"));
+          std::wstring job_path = utf8_to_wide(get_str("jobPath"));
+          bool require_admin = false;
+          auto admin_it = args->find(flutter::EncodableValue("requireAdmin"));
+          if (admin_it != args->end()) {
+            if (const auto* b = std::get_if<bool>(&admin_it->second)) {
+              require_admin = *b;
+            }
+          }
+          if (updater_exe.empty() || job_path.empty()) {
+            result->Error("INVALID_ARGS", "Missing updaterExe or jobPath");
+            return;
+          }
+          std::string err;
+          if (desklink::LaunchNativeDeltaUpdater(updater_exe, job_path,
+                                                 require_admin, &err)) {
+            result->Success(flutter::EncodableValue(true));
+          } else {
+            result->Error("LAUNCH_FAILED", err);
+          }
           return;
         }
         if (call.method_name() == "exitApp") {

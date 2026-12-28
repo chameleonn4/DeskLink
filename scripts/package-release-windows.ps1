@@ -167,7 +167,7 @@ $ManifestObj = [ordered]@{
     modules       = $ModulesManifest
     files         = $FileEntries
 }
-$ManifestPath = Join-Path $DistDir "delta-manifest-v2.json"
+$ManifestPath = Join-Path $DistDir "delta-manifest-v3.json"
 $manifestJson = $ManifestObj | ConvertTo-Json -Depth 6
 [System.IO.File]::WriteAllText($ManifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
 Remove-Item -Path $DeltaStageRoot -Recurse -Force -ErrorAction SilentlyContinue

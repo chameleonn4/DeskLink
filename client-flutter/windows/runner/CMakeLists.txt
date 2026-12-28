@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "delta_updater.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -33,8 +34,20 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "imm32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "imm32.lib" "shell32.lib" "advapi32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# 独立零外部 DLL 依赖的原生 Win32 增量更新器（静态链接 CRT，复制到 %TEMP% 独立运行，彻底告别 PowerShell）
+add_executable(desklink_updater WIN32
+  "delta_updater.cpp"
+  "updater_main.cpp"
+)
+target_compile_features(desklink_updater PRIVATE cxx_std_17)
+target_compile_options(desklink_updater PRIVATE /W4 /WX /wd4100 /wd4819 /utf-8 /EHsc)
+target_compile_definitions(desklink_updater PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
+set_property(TARGET desklink_updater PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+target_link_libraries(desklink_updater PRIVATE "shell32.lib" "advapi32.lib")
+add_dependencies(${BINARY_NAME} desklink_updater)
