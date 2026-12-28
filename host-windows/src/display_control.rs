@@ -65,7 +65,7 @@ pub struct DisplayModeCandidate {
     pub refresh_hz: u32,
 }
 
-/// 从显示器所有支持的物理/虚拟分辨率列表中，按目标宽高比 + 高清晰度(>=2K优先) + 目标高刷智能择优
+/// 从显示器所有支持的物理/虚拟分辨率列表中，按目标宽高比 + 2K 优先（不盲目升频 4K DSR）+ 高刷智能择优
 pub fn pick_best_display_mode(
     candidates: &[DisplayModeCandidate],
     target_ratio: f64,
@@ -82,14 +82,17 @@ pub fn pick_best_display_mode(
         }
         let ratio = c.width as f64 / c.height as f64;
         let ratio_diff = (ratio - target_ratio).abs();
-        // 宽高比差异优先（越小越好），其次追求 >= 2K 清晰度与 >= preferred_fps 刷新率
-        let area_score = ((c.width as f64 * c.height as f64) / (2560.0 * 1440.0)).min(1.5);
+        let pixels = c.width as f64 * c.height as f64;
+        let ref_2k = 2560.0 * 1440.0;
+        // 优先接近 2K 清晰度，严禁盲目偏向 4K DSR（3840x2160@60Hz 会导致刷新率骤降且 120fps 编码超标花屏）
+        let area_score = (pixels / ref_2k).min(1.0);
+        let over_2k_penalty = if pixels > ref_2k * 1.15 { 0.35 } else { 0.0 };
         let fps_penalty = if c.refresh_hz >= preferred_fps {
             0.0
         } else {
-            ((preferred_fps - c.refresh_hz) as f64 / preferred_fps as f64) * 0.25
+            ((preferred_fps - c.refresh_hz) as f64 / preferred_fps as f64) * 0.45
         };
-        let score = ratio_diff * 4.0 + fps_penalty - area_score * 0.08;
+        let score = ratio_diff * 4.0 + fps_penalty + over_2k_penalty - area_score * 0.08;
         match best {
             None => best = Some((score, c)),
             Some((best_score, _)) if score < best_score => best = Some((score, c)),
@@ -207,7 +210,7 @@ impl DisplayAspectManager {
         use windows::Win32::Graphics::Gdi::{
             ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TYPE, DEVMODEW,
             DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
-            ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE,
+            ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, ENUM_REGISTRY_SETTINGS,
         };
 
         unsafe {
@@ -217,11 +220,38 @@ impl DisplayAspectManager {
                 return false;
             }
 
+            let mut reg = DEVMODEW::default();
+            reg.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            let has_reg =
+                EnumDisplaySettingsW(PCWSTR::null(), ENUM_REGISTRY_SETTINGS, &mut reg).as_bool();
+            let native_w = if has_reg && reg.dmPelsWidth > 0 {
+                reg.dmPelsWidth
+            } else {
+                cur.dmPelsWidth
+            };
+            let native_h = if has_reg && reg.dmPelsHeight > 0 {
+                reg.dmPelsHeight
+            } else {
+                cur.dmPelsHeight
+            };
+
             if self.original_devmode.is_none() {
-                self.original_devmode = Some(cur);
+                self.original_devmode = Some(if has_reg { reg } else { cur });
             }
 
-            // 枚举当前主显示器全部可用模式
+            // 若当前显示器原生比例已与目标一致（如 16:9 笔记本连 16:9 2K 240Hz 台式机），直接保持原生模式不闪屏不降刷
+            let cur_ratio = cur.dmPelsWidth as f64 / cur.dmPelsHeight.max(1) as f64;
+            if (cur_ratio - target_ratio).abs() <= 0.035
+                && cur.dmPelsWidth <= native_w
+                && cur.dmPelsHeight <= native_h
+                && cur.dmDisplayFrequency >= preferred_fps.min(reg.dmDisplayFrequency.max(60))
+            {
+                return false;
+            }
+
+            // 枚举当前主显示器全部可用模式（不超过显示器物理原生分辨率，杜绝误切虚拟 4K DSR 降刷花屏）
+            let max_w = native_w.max(2560);
+            let max_h = native_h.max(1440);
             let mut candidates = Vec::new();
             let mut idx = 0u32;
             loop {
@@ -236,7 +266,7 @@ impl DisplayAspectManager {
                 {
                     break;
                 }
-                if dm.dmBitsPerPel >= 32 {
+                if dm.dmBitsPerPel >= 32 && dm.dmPelsWidth <= max_w && dm.dmPelsHeight <= max_h {
                     candidates.push(DisplayModeCandidate {
                         width: dm.dmPelsWidth,
                         height: dm.dmPelsHeight,
@@ -314,9 +344,15 @@ mod tests {
         assert_eq!(ipad_pick.width, 2048);
         assert_eq!(ipad_pick.height, 1536);
 
-        // 16:9 笔记本 -> 应优先选中 2560x1440 @ 240Hz
-        let win_pick = pick_best_display_mode(&modes, 16.0 / 9.0, 120).unwrap();
+        // 16:9 笔记本 -> 即使存在 4K@60Hz DSR 模式，也必须优先选中 2560x1440 @ 240Hz
+        let modes_with_4k = vec![
+            DisplayModeCandidate { width: 3840, height: 2160, refresh_hz: 60 },
+            DisplayModeCandidate { width: 2560, height: 1440, refresh_hz: 240 },
+            DisplayModeCandidate { width: 1920, height: 1080, refresh_hz: 120 },
+        ];
+        let win_pick = pick_best_display_mode(&modes_with_4k, 16.0 / 9.0, 120).unwrap();
         assert_eq!(win_pick.width, 2560);
         assert_eq!(win_pick.height, 1440);
+        assert_eq!(win_pick.refresh_hz, 240);
     }
 }
