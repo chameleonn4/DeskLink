@@ -344,6 +344,153 @@ bool LoadJobFile(const std::wstring& job_path, DeltaUpdateJob* out_job) {
   return !out_job->install_dir.empty() && !out_job->stage_dir.empty();
 }
 
+// 逐字节比较两个文件；任一文件无法读取时视为不同
+bool FilesIdentical(const std::wstring& a, const std::wstring& b) {
+  auto open = [](const std::wstring& path) {
+    return ::CreateFileW(path.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  };
+  HANDLE ha = open(a);
+  HANDLE hb = open(b);
+  bool same = ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE;
+  std::vector<char> ba(64 * 1024);
+  std::vector<char> bb(64 * 1024);
+  while (same) {
+    DWORD na = 0;
+    DWORD nb = 0;
+    same = ::ReadFile(ha, ba.data(), static_cast<DWORD>(ba.size()), &na,
+                      nullptr) &&
+           ::ReadFile(hb, bb.data(), static_cast<DWORD>(bb.size()), &nb,
+                      nullptr) &&
+           na == nb && std::equal(ba.begin(), ba.begin() + na, bb.begin());
+    if (na == 0) break;
+  }
+  if (ha != INVALID_HANDLE_VALUE) ::CloseHandle(ha);
+  if (hb != INVALID_HANDLE_VALUE) ::CloseHandle(hb);
+  return same;
+}
+
+// 带重试的文件复制，容忍防病毒扫描或句柄释放延迟
+bool CopyFileWithRetry(const std::wstring& src, const std::wstring& dst,
+                       DWORD* out_err) {
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    ::SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (::CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+    *out_err = ::GetLastError();
+    ::Sleep(250);
+  }
+  return false;
+}
+
+bool FileExists(const std::wstring& path) {
+  return ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// 备份并覆盖全部差异文件。失败时还原所有已改动文件并返回 false：
+// out_failure 为面向用户的原因，out_restored 表示旧版本是否已完整还原。
+bool ApplyStagedFiles(const DeltaUpdateJob& job, const std::wstring& backup_dir,
+                      std::wstring* out_failure, bool* out_restored) {
+  *out_restored = true;
+
+  std::vector<std::wstring> files;
+  for (std::wstring rel : job.files) {
+    std::replace(rel.begin(), rel.end(), L'/', L'\\');
+    files.push_back(rel);
+  }
+
+  // 预检与备份阶段不触碰安装目录，失败时无需还原
+  std::vector<bool> existed;
+  for (const auto& rel : files) {
+    if (!FileExists(job.stage_dir + L"\\" + rel)) {
+      AppendLogLine(job.log_path,
+                    "ERROR missing staged file: " + WideToUtf8(rel));
+      *out_failure = L"更新包缺少文件 " + rel;
+      return false;
+    }
+    const std::wstring dst = job.install_dir + L"\\" + rel;
+    const std::wstring backup = backup_dir + L"\\" + rel;
+    existed.push_back(FileExists(dst));
+    if (!existed.back()) continue;
+    EnsureParentDirectories(backup);
+    DWORD err = 0;
+    if (!CopyFileWithRetry(dst, backup, &err)) {
+      AppendLogLine(job.log_path, "ERROR backup failed: " + WideToUtf8(rel) +
+                                      " err=" + std::to_string(err));
+      *out_failure = L"无法备份文件 " + rel + L"（错误码 " +
+                     std::to_wstring(err) + L"）";
+      return false;
+    }
+  }
+
+  for (size_t i = 0; i < files.size(); ++i) {
+    const std::wstring dst = job.install_dir + L"\\" + files[i];
+    EnsureParentDirectories(dst);
+    DWORD err = 0;
+    if (CopyFileWithRetry(job.stage_dir + L"\\" + files[i], dst, &err)) {
+      AppendLogLine(job.log_path, "updated " + WideToUtf8(files[i]));
+      continue;
+    }
+    AppendLogLine(job.log_path, "ERROR copy failed: " + WideToUtf8(files[i]) +
+                                    " err=" + std::to_string(err));
+    *out_failure = L"无法覆盖文件 " + files[i] + L"（错误码 " +
+                   std::to_wstring(err) + L"），可能正被其他程序占用";
+
+    // 逆序还原此前已覆盖的文件
+    for (size_t j = i; j-- > 0;) {
+      const std::wstring target = job.install_dir + L"\\" + files[j];
+      DWORD restore_err = 0;
+      bool ok = true;
+      if (existed[j]) {
+        ok = CopyFileWithRetry(backup_dir + L"\\" + files[j], target,
+                               &restore_err);
+      } else if (!::DeleteFileW(target.c_str())) {
+        restore_err = ::GetLastError();
+        ok = restore_err == ERROR_FILE_NOT_FOUND;
+      }
+      if (!ok) {
+        *out_restored = false;
+        AppendLogLine(job.log_path, "ERROR restore failed: " +
+                                        WideToUtf8(files[j]) + " err=" +
+                                        std::to_string(restore_err));
+      }
+    }
+
+    // 失败的文件自身可能被写入一半（如磁盘写满）；若仍被占用则内容未变，仅在内容不同时算作未还原
+    const std::wstring backup = backup_dir + L"\\" + files[i];
+    if (existed[i]) {
+      if (!FilesIdentical(backup, dst) &&
+          !CopyFileWithRetry(backup, dst, &err) &&
+          !FilesIdentical(backup, dst)) {
+        *out_restored = false;
+        AppendLogLine(job.log_path, "ERROR restore failed: " +
+                                        WideToUtf8(files[i]) + " err=" +
+                                        std::to_string(err));
+      }
+    } else {
+      ::DeleteFileW(dst.c_str());
+    }
+    return false;
+  }
+  return true;
+}
+
+bool RelaunchInstalledClient(const DeltaUpdateJob& job) {
+  const std::wstring client_exe = job.install_dir + L"\\desklink_client.exe";
+  if (!FileExists(client_exe)) {
+    AppendLogLine(job.log_path, "ERROR client exe missing after update");
+    return false;
+  }
+  ::Sleep(300);
+  return LaunchClientReliably(client_exe, job.install_dir, job.log_path);
+}
+
+void ShowUpdaterMessage(const std::wstring& message) {
+  ::MessageBoxW(nullptr, message.c_str(), L"DeskLink 更新",
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+}
+
 }  // namespace
 
 bool ParseApplyDeltaCommandLine(const wchar_t* command_line,
@@ -401,36 +548,34 @@ int RunNativeDeltaUpdater(const std::wstring& job_path) {
     ::Sleep(300);
   }
 
-  // 3. 逐个复制新版本差异文件（带重试，防止防病毒扫描或句柄释放延迟）
-  for (const auto& rel : job.files) {
-    std::wstring rel_win = rel;
-    std::replace(rel_win.begin(), rel_win.end(), L'/', L'\\');
-    std::wstring src = job.stage_dir + L"\\" + rel_win;
-    std::wstring dst = job.install_dir + L"\\" + rel_win;
-
-    if (::GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      AppendLogLine(job.log_path, "WARN missing staged file: " + WideToUtf8(rel_win));
-      continue;
+  // 3. 事务式覆盖差异文件：先整体备份，任一步失败即还原旧版本，绝不留下新旧混杂的安装目录
+  const std::wstring backup_dir = job.stage_dir + L"_backup";
+  RemoveDirectoryRecursive(backup_dir);
+  std::wstring failure;
+  bool restored = true;
+  if (!ApplyStagedFiles(job, backup_dir, &failure, &restored)) {
+    AppendLogLine(job.log_path, restored
+                                    ? "ROLLED BACK to previous version"
+                                    : "ERROR rollback incomplete, backup kept: " +
+                                          WideToUtf8(backup_dir));
+    RemoveDirectoryRecursive(job.stage_dir);
+    if (restored) {
+      RemoveDirectoryRecursive(backup_dir);
     }
-
-    EnsureParentDirectories(dst);
-    bool copied = false;
-    DWORD last_err = 0;
-    for (int attempt = 0; attempt < 20; ++attempt) {
-      ::SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
-      if (::CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
-        copied = true;
-        break;
+    if (job.relaunch) {
+      // 先拉起旧版再提示原因，保证用户不会面对“更新后应用消失”
+      const bool launched = RelaunchInstalledClient(job);
+      std::wstring message = L"DeskLink 更新未完成：" + failure + L"。\n\n";
+      if (restored) {
+        message += launched ? L"已恢复并重新打开原来的版本，可稍后重试更新。"
+                            : L"已恢复原来的版本，请手动打开 DeskLink。";
+      } else {
+        message += L"部分文件未能恢复，请重新下载完整安装包覆盖安装。";
       }
-      last_err = ::GetLastError();
-      ::Sleep(250);
+      message += L"\n\n日志：" + job.log_path;
+      ShowUpdaterMessage(message);
     }
-    if (!copied) {
-      AppendLogLine(job.log_path, "ERROR copy failed: " + WideToUtf8(rel_win) +
-                                      " err=" + std::to_string(last_err));
-      return 2;
-    }
-    AppendLogLine(job.log_path, "updated " + WideToUtf8(rel_win));
+    return 2;
   }
 
   // 4. 更新 Windows「应用与功能」版本号
@@ -438,18 +583,14 @@ int RunNativeDeltaUpdater(const std::wstring& job_path) {
     UpdateUninstallRegistryVersion(job.version);
   }
 
-  // 5. 清理临时解压目录（保留日志供排查）
+  // 5. 清理临时解压与备份目录（保留日志供排查）
   RemoveDirectoryRecursive(job.stage_dir);
+  RemoveDirectoryRecursive(backup_dir);
 
   // 6. 自动降权拉起新版客户端
-  if (job.relaunch) {
-    std::wstring client_exe = job.install_dir + L"\\desklink_client.exe";
-    if (::GetFileAttributesW(client_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      ::Sleep(300);
-      LaunchClientReliably(client_exe, job.install_dir, job.log_path);
-    } else {
-      AppendLogLine(job.log_path, "ERROR client exe missing after update");
-    }
+  if (job.relaunch && !RelaunchInstalledClient(job)) {
+    ShowUpdaterMessage(L"DeskLink 已更新到 " + job.version +
+                       L"，但未能自动打开，请手动启动。");
   }
 
   AppendLogLine(job.log_path, "DONE");
