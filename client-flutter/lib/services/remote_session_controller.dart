@@ -53,6 +53,9 @@ class RemoteSessionController extends ChangeNotifier {
   MediaStreamTrack? _remoteAudioTrack;
 
   Timer? _clipboardTimer;
+  Timer? _wsHeartbeatTimer;
+  Timer? _disconnectGraceTimer;
+  Timer? _statsTimer;
   String _lastClipboardHash = '';
 
   SessionPhase _phase = SessionPhase.idle;
@@ -60,6 +63,21 @@ class RemoteSessionController extends ChangeNotifier {
 
   String _statusMessage = '准备连接...';
   String get statusMessage => _statusMessage;
+
+  String? _disconnectDetail;
+  String? get disconnectDetail => _disconnectDetail;
+
+  bool _networkRecovering = false;
+  bool get networkRecovering => _networkRecovering;
+
+  int? _rttMs;
+  int? get rttMs => _rttMs;
+
+  int? _jitterBufferMs;
+  int? get jitterBufferMs => _jitterBufferMs;
+
+  String _lastIceState = '';
+  bool _manualDisconnecting = false;
 
   String? _toastMessage;
   String? get toastMessage => _toastMessage;
@@ -164,6 +182,10 @@ class RemoteSessionController extends ChangeNotifier {
     _remoteDescriptionSet = false;
     _pendingRemoteCandidates.clear();
     _clipboardTimer?.cancel();
+    _wsHeartbeatTimer?.cancel();
+    _disconnectGraceTimer?.cancel();
+    _statsTimer?.cancel();
+    _networkRecovering = false;
     await _wsSub?.cancel();
     _wsSub = null;
     await _ws?.sink.close();
@@ -179,6 +201,11 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
+    _manualDisconnecting = false;
+    _disconnectDetail = null;
+    _rttMs = null;
+    _jitterBufferMs = null;
+    _lastIceState = '';
     await _cleanupConnectionOnly();
     _qualityPreset = profile.qualityPreset;
     if (!_rendererReady) {
@@ -192,15 +219,28 @@ class RemoteSessionController extends ChangeNotifier {
       final uri = Uri.parse(profile.serverUrl.trim());
       _ws = WebSocketChannel.connect(uri);
       await _ws!.ready;
+      _startWsHeartbeat();
 
       _wsSub = _ws!.stream.listen(
         _onSignalingRaw,
-        onError: (e) => _fail('信令连接中断: $e'),
+        onError: (e) {
+          if (_phase != SessionPhase.connected) {
+            _fail('信令连接中断: $e', detail: '网络抖动或无法访问被控端信令端口（19820）');
+          } else {
+            _diag('signaling ws error while connected (media stays alive): $e');
+          }
+        },
         onDone: () {
+          _wsHeartbeatTimer?.cancel();
           if (_phase != SessionPhase.connected &&
               _phase != SessionPhase.disconnected &&
               _phase != SessionPhase.error) {
-            _fail('信令连接已关闭');
+            _fail(
+              '信令连接已关闭',
+              detail: '握手未完成前信令 TCP 连接被断开（请检查台式机 DeskLink 是否运行及防火墙设置）',
+            );
+          } else {
+            _diag('signaling ws closed while media active (kept alive by WebRTC ICE)');
           }
         },
       );
@@ -262,7 +302,10 @@ class RemoteSessionController extends ChangeNotifier {
         _handleRemoteIceCandidate(msg);
         break;
       case 'peer_disconnected':
-        _setPhase(SessionPhase.disconnected, '远端台式机已断开会话');
+        _disconnectWithReason(
+          '远端台式机已结束本次会话',
+          detail: '原因：被控端主动关闭或重启了 DeskLink 服务（例如软件升级、退出托盘或手动关闭被控）',
+        );
         break;
       case 'error':
         _fail(msg['message'] as String? ?? '远端返回错误 (${msg['code']})');
@@ -363,6 +406,7 @@ class RemoteSessionController extends ChangeNotifier {
       };
 
       _pc!.onIceConnectionState = (state) {
+        _lastIceState = state.name;
         _diag('iceConnectionState=$state');
       };
 
@@ -371,8 +415,10 @@ class RemoteSessionController extends ChangeNotifier {
         if (event.track.kind == 'audio') {
           _remoteAudioTrack = event.track;
           _remoteAudioTrack!.enabled = _audioEnabled;
+          return;
         }
-        if (event.streams.isNotEmpty) {
+        // 仅视频轨绑定渲染器，与独立音频流解耦避免 A/V 唇音同步拖慢画面延迟
+        if (event.track.kind == 'video' && event.streams.isNotEmpty) {
           remoteRenderer.srcObject = event.streams.first;
           _safeNotify();
         }
@@ -382,16 +428,59 @@ class RemoteSessionController extends ChangeNotifier {
         _diag('connectionState=$state');
         switch (state) {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+            final wasRecovering = _networkRecovering;
+            _disconnectGraceTimer?.cancel();
+            _networkRecovering = false;
+            _disconnectDetail = null;
             _setPhase(SessionPhase.connected, '已连接');
+            if (wasRecovering) {
+              _showToast('网络波动已自动恢复');
+            }
             _startClipboardWatcher();
+            _startStatsPolling();
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-            _fail('WebRTC 连接建立失败（请检查局域网防火墙或 TURN 中继配置）');
+            _disconnectGraceTimer?.cancel();
+            _networkRecovering = false;
+            _fail(
+              'WebRTC 媒体通道连接失败',
+              detail: _buildDiagnosticDetail(
+                '原因：UDP 媒体通道中断或协商失败（常见于 Wi-Fi 切换、路由变更或防火墙拦截）',
+              ),
+            );
             break;
           case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+            if (_phase == SessionPhase.connected && !_manualDisconnecting) {
+              // 瞬时网络抖动或 Tailscale 切换路径（DERP ↔ 直连）时会短暂进入 Disconnected，
+              // 先给予 8 秒自愈宽限期，不立即踢出画面
+              if (!_networkRecovering) {
+                _networkRecovering = true;
+                _showToast('网络短暂波动，正在自动恢复...');
+                _safeNotify();
+              }
+              _disconnectGraceTimer?.cancel();
+              _disconnectGraceTimer = Timer(const Duration(seconds: 8), () {
+                if (_disposed || !_networkRecovering) return;
+                _networkRecovering = false;
+                _disconnectWithReason(
+                  '网络连接中断（自动恢复超时）',
+                  detail: _buildDiagnosticDetail(
+                    '原因：网络抖动持续超过 8 秒未恢复（常见于校园网 Wi-Fi 切换、信号波动或 Tailscale 节点重连）',
+                  ),
+                );
+              });
+            }
+            break;
           case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
-            if (_phase == SessionPhase.connected) {
-              _setPhase(SessionPhase.disconnected, '连接已断开');
+            _disconnectGraceTimer?.cancel();
+            _networkRecovering = false;
+            if (_phase == SessionPhase.connected && !_manualDisconnecting) {
+              _disconnectWithReason(
+                '远端已关闭媒体连接',
+                detail: _buildDiagnosticDetail(
+                  '原因：WebRTC 连接被关闭（可能是台式机被控端重启、退出或网络重置）',
+                ),
+              );
             }
             break;
           default:
@@ -1018,16 +1107,86 @@ class RemoteSessionController extends ChangeNotifier {
     return result;
   }
 
+  void _startWsHeartbeat() {
+    _wsHeartbeatTimer?.cancel();
+    _wsHeartbeatTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_disposed || _ws == null) return;
+      _sendSignaling({
+        'type': 'ping',
+        'ts': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  void _startStatsPolling() {
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      final pc = _pc;
+      if (_disposed || pc == null || _phase != SessionPhase.connected) return;
+      try {
+        final reports = await pc.getStats();
+        int? nextRtt;
+        int? nextJitter;
+        for (final r in reports) {
+          if (r.type == 'candidate-pair') {
+            final vals = r.values;
+            final nominated = vals['nominated'] == true ||
+                vals['state'] == 'succeeded' ||
+                vals['selected'] == true;
+            final rttSec = vals['currentRoundTripTime'];
+            if (nominated && rttSec is num && rttSec > 0) {
+              nextRtt = (rttSec * 1000).round();
+            }
+          } else if (r.type == 'inbound-rtp') {
+            final vals = r.values;
+            if (vals['kind'] == 'video' || vals['mediaType'] == 'video') {
+              final delay = vals['jitterBufferDelay'];
+              final emitted = vals['jitterBufferEmittedCount'];
+              if (delay is num && emitted is num && emitted > 0) {
+                nextJitter = ((delay / emitted) * 1000).round();
+              }
+            }
+          }
+        }
+        if (nextRtt != _rttMs || nextJitter != _jitterBufferMs) {
+          _rttMs = nextRtt;
+          _jitterBufferMs = nextJitter;
+          _safeNotify();
+        }
+      } catch (_) {
+        // ignore stats polling errors
+      }
+    });
+  }
+
+  String _buildDiagnosticDetail(String summary) {
+    final extras = <String>[];
+    if (_lastIceState.isNotEmpty) {
+      extras.add('ICE: ${_lastIceState.replaceFirst('RTCIceConnectionState', '')}');
+    }
+    if (_rttMs != null) {
+      extras.add('断开前延迟: ${_rttMs}ms');
+    }
+    if (extras.isEmpty) return summary;
+    return '$summary\n（${extras.join(' · ')}）';
+  }
+
+  void _disconnectWithReason(String msg, {String? detail}) {
+    _statsTimer?.cancel();
+    _disconnectDetail = detail;
+    _setPhase(SessionPhase.disconnected, msg);
+  }
+
   void _setPhase(SessionPhase next, String msg) {
     _phase = next;
     _statusMessage = msg;
     _safeNotify();
   }
 
-  void _fail(String msg) {
-    _phase = SessionPhase.error;
-    _statusMessage = msg;
-    _safeNotify();
+  void _fail(String msg, {String? detail}) {
+    _statsTimer?.cancel();
+    _disconnectDetail = detail;
+    _setPhase(SessionPhase.error, msg);
   }
 
   void _safeNotify() {
@@ -1050,8 +1209,13 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _manualDisconnecting = true;
+    _networkRecovering = false;
     _phase = SessionPhase.disconnected;
     _clipboardTimer?.cancel();
+    _wsHeartbeatTimer?.cancel();
+    _disconnectGraceTimer?.cancel();
+    _statsTimer?.cancel();
     _toastTimer?.cancel();
     for (final dl in _downloads.values) {
       await dl.sink.close();

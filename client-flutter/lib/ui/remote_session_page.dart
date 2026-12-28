@@ -816,7 +816,37 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                             ? _buildExpandedToolbar(context)
                             : _buildCollapsedGrabber(),
                       ),
-                      if (_controller.toastMessage != null) ...[
+                      if (_controller.networkRecovering) ...[
+                        const SizedBox(height: 8),
+                        LiquidGlassSurface(
+                          variant: LiquidGlassVariant.clearOverMedia,
+                          reduceTransparency:
+                              widget.preferences.reduceTransparency,
+                          borderRadius: BorderRadius.circular(999),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              CupertinoActivityIndicator(
+                                radius: 7,
+                                color: AppleTokens.orangeDark,
+                              ),
+                              SizedBox(width: 8),
+                              Text(
+                                '网络短暂波动，正在尝试自动恢复连接...',
+                                style: TextStyle(
+                                  color: CupertinoColors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else if (_controller.toastMessage != null) ...[
                         const SizedBox(height: 8),
                         LiquidGlassSurface(
                           variant: LiquidGlassVariant.clearOverMedia,
@@ -905,11 +935,35 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
               Text(
                 _controller.statusMessage,
                 style: const TextStyle(
-                  color: Color(0xD9FFFFFF),
+                  color: Color(0xEBFFFFFF),
                   fontSize: 14,
+                  fontWeight: FontWeight.w500,
                 ),
                 textAlign: TextAlign.center,
               ),
+              if (_controller.disconnectDetail != null &&
+                  _controller.disconnectDetail!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0x1FFFFFFF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _controller.disconnectDetail!,
+                    style: const TextStyle(
+                      color: Color(0xC7FFFFFF),
+                      fontSize: 12.5,
+                      height: 1.45,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
               if (isError) ...[
                 const SizedBox(height: 18),
                 Row(
@@ -991,6 +1045,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   Widget _buildExpandedToolbar(BuildContext context) {
     final stats = _controller.telemetry;
     final mbps = (stats.bitrateKbps / 1000.0).toStringAsFixed(1);
+    final rttSuffix = _controller.rttMs != null ? ' · ${_controller.rttMs}ms' : '';
     return LiquidGlassSurface(
       variant: LiquidGlassVariant.clearOverMedia,
       reduceTransparency: widget.preferences.reduceTransparency,
@@ -1011,16 +1066,18 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                     width: 8,
                     height: 8,
                     decoration: BoxDecoration(
-                      color: _controller.phase == SessionPhase.connected
-                          ? AppleTokens.greenDark
-                          : AppleTokens.orangeDark,
+                      color: _controller.networkRecovering
+                          ? AppleTokens.orangeDark
+                          : (_controller.phase == SessionPhase.connected
+                              ? AppleTokens.greenDark
+                              : AppleTokens.orangeDark),
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 6),
                   Text(
                     stats.fps > 0
-                        ? '${stats.fps.toStringAsFixed(0)} FPS · $mbps Mbps'
+                        ? '${stats.fps.toStringAsFixed(0)} FPS · $mbps Mbps$rttSuffix'
                         : _controller.remoteDeviceName,
                     style: const TextStyle(
                       color: CupertinoColors.white,
@@ -1034,9 +1091,10 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
 
             Container(width: 1, height: 18, color: const Color(0x33FFFFFF)),
 
-            // Group 2: 核心操作符号（无冗余边框，单色高对比）
+            // Group 2: 核心操作符号（鼠标悬停时图标右侧平滑滑出简短中文功能名）
             _ToolbarIconButton(
               icon: _viewOnly ? CupertinoIcons.eye_fill : CupertinoIcons.eye,
+              label: _viewOnly ? '恢复控制' : '观看模式',
               tooltip: _viewOnly ? '当前为仅观看模式（点击恢复控制）' : '切换为观看模式（防误触）',
               active: _viewOnly,
               onPressed: () {
@@ -1054,6 +1112,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
               icon: _controller.audioEnabled
                   ? CupertinoIcons.speaker_2_fill
                   : CupertinoIcons.speaker_slash_fill,
+              label: _controller.audioEnabled ? '静音声音' : '开启声音',
               tooltip: _controller.audioEnabled ? '静音远端声音' : '开启远端声音',
               active: !_controller.audioEnabled,
               onPressed: () =>
@@ -1063,6 +1122,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
               icon: _touchMode == TouchInputMode.trackpad
                   ? CupertinoIcons.hand_draw
                   : CupertinoIcons.hand_point_left,
+              label: _touchMode == TouchInputMode.trackpad ? '触控板' : '直触模式',
               tooltip: _touchMode == TouchInputMode.trackpad ? '触控板模式' : '直触模式',
               onPressed: () {
                 setState(() {
@@ -1075,6 +1135,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.keyboard,
+              label: '快捷键栏',
               tooltip: '快捷键栏',
               active: _shortcutBarVisible,
               onPressed: () =>
@@ -1082,6 +1143,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.folder,
+              label: '文件传输',
               tooltip: '文件传输',
               onPressed: _openFileTransferSheet,
             ),
@@ -1089,22 +1151,26 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
               icon: _controller.privacyEnabled
                   ? CupertinoIcons.shield_fill
                   : CupertinoIcons.shield,
+              label: '比例隐私',
               tooltip: '显示比例与隐私屏保',
               active: _controller.privacyEnabled,
               onPressed: _openDisplayPrivacySheet,
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.textformat,
+              label: '文本直输',
               tooltip: '文本直输',
               onPressed: _openTextInputDialog,
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.slider_horizontal_3,
+              label: '画质屏幕',
               tooltip: '画质、屏幕与剪贴板',
               onPressed: _openSessionSettingsSheet,
             ),
             _ToolbarIconButton(
               icon: CupertinoIcons.chevron_up,
+              label: '收起顶栏',
               tooltip: '收起控制条',
               onPressed: () => setState(() => _toolbarExpanded = false),
             ),
@@ -1209,34 +1275,79 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   }
 }
 
-class _ToolbarIconButton extends StatelessWidget {
+class _ToolbarIconButton extends StatefulWidget {
   const _ToolbarIconButton({
     required this.icon,
+    required this.label,
     required this.tooltip,
     required this.onPressed,
     this.active = false,
   });
 
   final IconData icon;
+  final String label;
   final String tooltip;
   final VoidCallback onPressed;
   final bool active;
 
   @override
+  State<_ToolbarIconButton> createState() => _ToolbarIconButtonState();
+}
+
+class _ToolbarIconButtonState extends State<_ToolbarIconButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: tooltip,
+      label: widget.tooltip,
       button: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        child: TactileButton(
-          variant: TactileButtonVariant.ghost,
-          size: TactileButtonSize.compact,
-          forceDark: true,
-          active: active,
-          borderRadius: 999,
-          leadingIcon: icon,
-          onPressed: onPressed,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: TactileButton(
+            variant: TactileButtonVariant.ghost,
+            size: TactileButtonSize.compact,
+            forceDark: true,
+            active: widget.active,
+            borderRadius: 999,
+            onPressed: widget.onPressed,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  widget.icon,
+                  size: 16,
+                  color: widget.active
+                      ? AppleTokens.accentDark
+                      : CupertinoColors.white,
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.centerLeft,
+                  child: _hovered
+                      ? Padding(
+                          padding: const EdgeInsets.only(left: 5, right: 2),
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: widget.active
+                                  ? AppleTokens.accentDark
+                                  : CupertinoColors.white,
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

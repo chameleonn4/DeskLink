@@ -465,10 +465,11 @@ class AccountDiscoveryService extends ChangeNotifier {
     QualityPreset? quality,
   }) {
     final s = _session;
-    // 跨 Wi-Fi（Tailscale / EasyTier）默认使用 2K 60Hz 低延迟档位防无线拥塞，局域网默认 2K 120Hz，连接后均可随时一键切换
+    // 跨 Wi-Fi（Tailscale / EasyTier）默认使用 2K 120Hz 动态 VBR 低延迟档位（静止/打字仅 ~2Mbps，单帧间隔减半至 8.3ms），
+    // 局域网默认 2K 120Hz 超清，连接后均可随时一键切换
     final resolvedQuality = quality ??
         ((!device.fromLan && device.fromMesh)
-            ? QualityPreset.sharp60
+            ? QualityPreset.balanced120
             : QualityPreset.ultra2k120);
     // 1. 局域网或 Tailscale / EasyTier 异地组网已发现，走最低延迟 P2P 直连 + 同账号派生密钥免密鉴权
     if ((device.fromLan || device.fromMesh) && device.directWsUrl.isNotEmpty) {

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Mutex};
@@ -62,6 +62,7 @@ pub struct RtcSession {
     remote_desc_set: AtomicBool,
     pending_ice_candidates: Mutex<Vec<RTCIceCandidateInit>>,
     pressed_keys: Mutex<HashSet<String>>,
+    disconnect_grace_seq: AtomicU64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,8 +165,8 @@ impl RtcSession {
             std::net::IpAddr::V6(_) => false, // 仅使用 IPv4 避免双栈黑洞延迟
         }));
         setting_engine.set_ice_timeouts(
-            Some(Duration::from_secs(12)),
-            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(15)),
+            Some(Duration::from_secs(35)),
             Some(Duration::from_secs(2)),
         );
 
@@ -215,6 +216,7 @@ impl RtcSession {
         });
 
         // 2. 音频轨 (WASAPI Loopback -> Opus 48kHz 立体声)
+        // 使用独立 Stream ID 与视频轨解耦，避免 libwebrtc 强制 A/V 唇音同步拖慢视频 80~150ms
         let audio_track = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
                 mime_type: MIME_TYPE_OPUS.to_owned(),
@@ -224,7 +226,7 @@ impl RtcSession {
                 ..Default::default()
             },
             "desklink-audio".to_owned(),
-            "desklink-screen".to_owned(),
+            "desklink-audio-stream".to_owned(),
         ));
 
         let audio_sender = pc
@@ -273,6 +275,7 @@ impl RtcSession {
             remote_desc_set: AtomicBool::new(false),
             pending_ice_candidates: Mutex::new(Vec::new()),
             pressed_keys: Mutex::new(HashSet::new()),
+            disconnect_grace_seq: AtomicU64::new(0),
         });
 
         let sid_for_ice = session_id.clone();
@@ -304,15 +307,35 @@ impl RtcSession {
                 info!("[RTC {}] 连接状态变化: {state}", sess.session_id);
                 match state {
                     RTCPeerConnectionState::Connected => {
+                        // 取消正在进行的断连宽限倒计时，实现瞬断无缝自愈
+                        sess.disconnect_grace_seq.fetch_add(1, Ordering::SeqCst);
                         sess.start_or_restart_capture().await;
                         sess.ensure_audio_started();
                         sess.ensure_clipboard_watcher_started();
                         sess.ensure_cursor_shape_watcher_started();
                         sess.push_phase3_state().await;
                     }
-                    RTCPeerConnectionState::Disconnected
-                    | RTCPeerConnectionState::Failed
-                    | RTCPeerConnectionState::Closed => {
+                    RTCPeerConnectionState::Disconnected => {
+                        // WebRTC Disconnected 属于瞬时状态（常见于 Wi-Fi 波动或 Tailscale 路径切换），
+                        // 给予 12 秒宽限期等待 ICE 自愈，而不是立刻杀掉会话！
+                        let seq = sess.disconnect_grace_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let sess_grace = Arc::clone(&sess);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(12)).await;
+                            if sess_grace.disconnect_grace_seq.load(Ordering::SeqCst) == seq
+                                && sess_grace.peer_connection.connection_state()
+                                    != RTCPeerConnectionState::Connected
+                            {
+                                warn!(
+                                    "[RTC {}] Disconnected 超过 12 秒未恢复，清理会话",
+                                    sess_grace.session_id
+                                );
+                                sess_grace.shutdown().await;
+                            }
+                        });
+                    }
+                    RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                        sess.disconnect_grace_seq.fetch_add(1, Ordering::SeqCst);
                         sess.shutdown().await;
                     }
                     _ => {}
@@ -749,7 +772,7 @@ impl RtcSession {
         let (cap_stop_tx, cap_stop_rx) = watch::channel(false);
         *self.capture_stop_tx.lock().await = Some(cap_stop_tx);
 
-        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(3);
+        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(2);
         let _cap_handle = spawn_capture_pipeline(
             self.ffmpeg_path.clone(),
             settings.clone(),

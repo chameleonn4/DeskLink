@@ -243,9 +243,15 @@ async fn handle_direct_client(stream: TcpStream, config: Arc<HostConfig>) -> Res
         }
     }
 
-    // 客户端断开时清理其关联的所有 RTC 会话
+    // 仅清理尚未成功建连的半开 RTC 会话；已处于 Connected 状态的 WebRTC 会话由 ICE/DTLS 独立保活，
+    // 防止信令 TCP 空闲超时或瞬断误杀正在进行的远控画面！
     for (_, sess) in sessions.lock().await.drain() {
-        sess.shutdown().await;
+        let state = sess.peer_connection.connection_state();
+        if state
+            != webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState::Connected
+        {
+            sess.shutdown().await;
+        }
     }
     writer_task.abort();
     Ok(())

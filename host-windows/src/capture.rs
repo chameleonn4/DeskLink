@@ -34,8 +34,184 @@ pub struct EncodedFrame {
     pub encoder_name: String,
 }
 
+/// FLV/AVC 零等待精确帧提取器：
+/// 每帧末尾由 FLV Tag 的 DataSize 精确界定，最后一字节到达 stdout 瞬间立即输出 Annex-B 帧（0 ms 攒帧等待）
+pub struct FlvAvcFrameExtractor {
+    buf: Vec<u8>,
+    header_parsed: bool,
+    nalu_len_size: usize,
+    sps_pps_annexb: Vec<u8>,
+}
+
+impl FlvAvcFrameExtractor {
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(256 * 1024),
+            header_parsed: false,
+            nalu_len_size: 4,
+            sps_pps_annexb: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<(Bytes, bool)>) {
+        self.buf.extend_from_slice(chunk);
+
+        if !self.header_parsed {
+            if self.buf.len() < 13 {
+                return;
+            }
+            let header_len =
+                u32::from_be_bytes([self.buf[5], self.buf[6], self.buf[7], self.buf[8]]) as usize;
+            let skip = header_len.saturating_add(4);
+            if self.buf.len() < skip {
+                return;
+            }
+            self.buf.drain(..skip);
+            self.header_parsed = true;
+        }
+
+        loop {
+            if self.buf.len() < 11 {
+                return;
+            }
+            let tag_type = self.buf[0];
+            let data_size = ((self.buf[1] as usize) << 16)
+                | ((self.buf[2] as usize) << 8)
+                | (self.buf[3] as usize);
+            let total_tag_len = 11 + data_size + 4;
+            if self.buf.len() < total_tag_len {
+                return;
+            }
+
+            if tag_type == 0x09 && data_size >= 5 {
+                let body = &self.buf[11..11 + data_size];
+                let frame_type = body[0] >> 4;
+                let codec_id = body[0] & 0x0F;
+                if codec_id == 7 {
+                    let avc_pkt_type = body[1];
+                    let payload = &body[5..];
+                    if avc_pkt_type == 0 {
+                        let cfg_copy = payload.to_vec();
+                        self.parse_avc_config(&cfg_copy);
+                    } else if avc_pkt_type == 1 {
+                        let is_keyframe = frame_type == 1;
+                        if let Some(frame) = self.convert_avcc_to_annexb(payload, is_keyframe) {
+                            out.push((frame, is_keyframe));
+                        }
+                    }
+                }
+            }
+
+            self.buf.drain(..total_tag_len);
+        }
+    }
+
+    fn parse_avc_config(&mut self, record: &[u8]) {
+        if record.len() < 7 {
+            return;
+        }
+        self.nalu_len_size = ((record[4] & 0x03) as usize) + 1;
+        let mut pos = 5;
+        let num_sps = (record[pos] & 0x1F) as usize;
+        pos += 1;
+
+        let mut param_sets = Vec::with_capacity(128);
+        for _ in 0..num_sps {
+            if pos + 2 > record.len() {
+                return;
+            }
+            let len = u16::from_be_bytes([record[pos], record[pos + 1]]) as usize;
+            pos += 2;
+            if pos + len > record.len() {
+                return;
+            }
+            param_sets.extend_from_slice(&[0, 0, 0, 1]);
+            param_sets.extend_from_slice(&record[pos..pos + len]);
+            pos += len;
+        }
+
+        if pos >= record.len() {
+            self.sps_pps_annexb = param_sets;
+            return;
+        }
+        let num_pps = record[pos] as usize;
+        pos += 1;
+        for _ in 0..num_pps {
+            if pos + 2 > record.len() {
+                break;
+            }
+            let len = u16::from_be_bytes([record[pos], record[pos + 1]]) as usize;
+            pos += 2;
+            if pos + len > record.len() {
+                break;
+            }
+            param_sets.extend_from_slice(&[0, 0, 0, 1]);
+            param_sets.extend_from_slice(&record[pos..pos + len]);
+            pos += len;
+        }
+
+        if !param_sets.is_empty() {
+            self.sps_pps_annexb = param_sets;
+        }
+    }
+
+    fn convert_avcc_to_annexb(&self, payload: &[u8], is_keyframe: bool) -> Option<Bytes> {
+        let len_size = self.nalu_len_size.clamp(1, 4);
+        let mut out = BytesMut::with_capacity(payload.len() + self.sps_pps_annexb.len() + 16);
+        let mut has_sps = false;
+        let mut has_nal = false;
+
+        // 先扫一遍检查是否已内嵌 SPS
+        let mut scan = 0;
+        while scan + len_size <= payload.len() {
+            let nalu_len = read_be_len(&payload[scan..scan + len_size]);
+            scan += len_size;
+            if nalu_len == 0 || scan + nalu_len > payload.len() {
+                break;
+            }
+            if (payload[scan] & 0x1F) == 7 {
+                has_sps = true;
+                break;
+            }
+            scan += nalu_len;
+        }
+
+        if is_keyframe && !has_sps && !self.sps_pps_annexb.is_empty() {
+            out.put_slice(&self.sps_pps_annexb);
+        }
+
+        let mut pos = 0;
+        while pos + len_size <= payload.len() {
+            let nalu_len = read_be_len(&payload[pos..pos + len_size]);
+            pos += len_size;
+            if nalu_len == 0 || pos + nalu_len > payload.len() {
+                break;
+            }
+            out.put_slice(&[0, 0, 0, 1]);
+            out.put_slice(&payload[pos..pos + nalu_len]);
+            has_nal = true;
+            pos += nalu_len;
+        }
+
+        if has_nal {
+            Some(out.freeze())
+        } else {
+            None
+        }
+    }
+}
+
+fn read_be_len(slice: &[u8]) -> usize {
+    let mut v = 0usize;
+    for &b in slice {
+        v = (v << 8) | (b as usize);
+    }
+    v
+}
+
 /// 增量式 H.264 Annex-B Access Unit (AU) 切帧器
 /// 精确利用 SPS/PPS/AUD 与 VCL slice header `first_mb_in_slice == 0` 判定帧边界
+#[allow(dead_code)]
 pub struct AnnexBAuSplitter {
     buf: Vec<u8>,
     current_au: BytesMut,
@@ -210,7 +386,7 @@ pub fn spawn_capture_pipeline(
                 });
             }
 
-            let mut splitter = AnnexBAuSplitter::new();
+            let mut extractor = FlvAvcFrameExtractor::new();
             let mut read_buf = vec![0u8; 64 * 1024];
             let mut out_frames = Vec::with_capacity(8);
             let mut produced_any = false;
@@ -233,7 +409,7 @@ pub fn spawn_capture_pipeline(
                             }
                             Ok(n) => {
                                 out_frames.clear();
-                                splitter.push(&read_buf[..n], &mut out_frames);
+                                extractor.push(&read_buf[..n], &mut out_frames);
                                 for (data, is_keyframe) in out_frames.drain(..) {
                                     produced_any = true;
                                     if awaiting_keyframe {
@@ -290,11 +466,13 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
         s.display_id, s.fps, draw_mouse
     );
 
+    // 全档位统一使用最快零延迟 p1 预设（RTX 显卡单帧编码 <1.5ms），配合 FLV 零等待封包输出
     let (preset, cq) = match s.quality_preset.as_str() {
-        "sharp_60" | "sharp_text" => ("p3", "20"),
-        "ultra_2k_120" => ("p1", "21"),
+        "sharp_60" | "sharp_text" => ("p1", "20"),
+        "ultra_2k_120" => ("p1", "20"),
+        "balanced_120" => ("p1", "21"),
         "low_bandwidth" => ("p1", "26"),
-        _ => ("p2", "22"),
+        _ => ("p1", "21"),
     };
 
     vec![
@@ -344,11 +522,11 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
         "-profile:v".into(),
         "main".into(),
         "-level".into(),
-        "5.2".into(),
+        "auto".into(),
         "-flush_packets".into(),
         "1".into(),
         "-f".into(),
-        "h264".into(),
+        "flv".into(),
         "pipe:1".into(),
     ]
 }
@@ -408,11 +586,11 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
         "-profile:v".into(),
         "main".into(),
         "-level".into(),
-        "5.2".into(),
+        "auto".into(),
         "-flush_packets".into(),
         "1".into(),
         "-f".into(),
-        "h264".into(),
+        "flv".into(),
         "pipe:1".into(),
     ]
 }
@@ -460,7 +638,7 @@ fn build_x264_args(s: &StreamSettings) -> Vec<String> {
         "-flush_packets".into(),
         "1".into(),
         "-f".into(),
-        "h264".into(),
+        "flv".into(),
         "pipe:1".into(),
     ]
 }
@@ -489,5 +667,45 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert!(frames[0].1, "第一帧应识别为关键帧 (IDR)");
         assert!(!frames[1].1, "第二帧应识别为普通 P 帧");
+    }
+
+    #[test]
+    fn test_flv_avc_extractor_emits_single_frame_immediately_with_sps_pps() {
+        let mut ext = FlvAvcFrameExtractor::new();
+        let mut flv = Vec::new();
+        // FLV header (9 bytes) + PreviousTagSize0 (4 bytes)
+        flv.extend_from_slice(&[b'F', b'L', b'V', 1, 1, 0, 0, 0, 9, 0, 0, 0, 0]);
+
+        // Tag 1: AVC sequence header with 1 SPS (4B) and 1 PPS (3B)
+        let mut seq_body = vec![0x17, 0x00, 0, 0, 0];
+        seq_body.extend_from_slice(&[
+            1, 0x4D, 0x00, 0x2A, 0xFF, // nalu_len_size = 4
+            0xE1, 0x00, 0x04, 0x67, 0x4D, 0x00, 0x2A, // SPS
+            0x01, 0x00, 0x03, 0x68, 0xEE, 0x3C, // PPS
+        ]);
+        push_flv_video_tag(&mut flv, &seq_body);
+
+        // Tag 2: Single IDR frame (no second frame needed to flush!)
+        let mut idr_body = vec![0x17, 0x01, 0, 0, 0];
+        idr_body.extend_from_slice(&[0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21]);
+        push_flv_video_tag(&mut flv, &idr_body);
+
+        let mut frames = Vec::new();
+        ext.push(&flv, &mut frames);
+        assert_eq!(frames.len(), 1, "单帧到达后应零等待立即输出");
+        assert!(frames[0].1);
+        assert!(frames[0].0.starts_with(&[0, 0, 0, 1, 0x67]), "关键帧应自动前置 SPS/PPS");
+    }
+
+    fn push_flv_video_tag(dst: &mut Vec<u8>, body: &[u8]) {
+        let sz = body.len();
+        dst.push(0x09);
+        dst.push(((sz >> 16) & 0xFF) as u8);
+        dst.push(((sz >> 8) & 0xFF) as u8);
+        dst.push((sz & 0xFF) as u8);
+        dst.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        dst.extend_from_slice(body);
+        let prev = (11 + sz) as u32;
+        dst.extend_from_slice(&prev.to_be_bytes());
     }
 }
