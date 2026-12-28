@@ -513,4 +513,72 @@ void main() {
       await tmpDir.delete(recursive: true);
     }
   });
+
+  test('PowerShell 5.1 增量脚本在含空格与中文路径下可完整解压并覆盖目标文件', () async {
+    if (!Platform.isWindows) return;
+    final root = await Directory.systemTemp.createTemp('dl_ps_e2e_');
+    try {
+      final installDir = Directory('${root.path}\\DeskLink 增量测试 目录');
+      final updateDir = Directory('${root.path}\\更新 临时');
+      final srcDir = Directory('${root.path}\\zip_src');
+      await Directory('${installDir.path}\\data').create(recursive: true);
+      await updateDir.create(recursive: true);
+      await Directory('${srcDir.path}\\data').create(recursive: true);
+
+      await File('${installDir.path}\\ffmpeg.exe').writeAsString('old-ffmpeg-keep');
+      await File('${installDir.path}\\data\\app.so').writeAsString('old-app-v127');
+      await File('${srcDir.path}\\data\\app.so').writeAsString('new-app-v129-ok');
+
+      final zipPath = '${updateDir.path}\\delta-app-core.zip';
+      final zipRes = await Process.run('powershell.exe', [
+        '-NoProfile',
+        '-Command',
+        "Compress-Archive -Path '${srcDir.path}\\*' -DestinationPath '$zipPath' -Force",
+      ]);
+      expect(zipRes.exitCode, 0, reason: zipRes.stderr.toString());
+
+      final planPath = '${updateDir.path}\\changed_files.json';
+      await File(planPath).writeAsBytes(utf8.encode(jsonEncode({
+        'version': '1.2.9',
+        'zips': [zipPath],
+        'files': ['data/app.so'],
+      })));
+
+      final logPath = '${root.path}\\delta.log';
+      final psPath = '${updateDir.path}\\apply-delta.ps1';
+      final psText = AppUpdateService.buildApplyDeltaPs1(
+        clientPid: 0,
+        installDir: installDir.path,
+        updateDir: updateDir.path,
+        planJsonPath: planPath,
+        logPath: logPath,
+        relaunchClient: false,
+      );
+      await File(psPath).writeAsBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(psText)]);
+
+      final runRes = await Process.run('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psPath,
+      ]);
+      final logContent =
+          File(logPath).existsSync() ? File(logPath).readAsStringSync() : '';
+      expect(runRes.exitCode, 0, reason: 'stderr=${runRes.stderr} log=$logContent');
+      expect(
+        await File('${installDir.path}\\data\\app.so').readAsString(),
+        'new-app-v129-ok',
+      );
+      expect(
+        await File('${installDir.path}\\ffmpeg.exe').readAsString(),
+        'old-ffmpeg-keep',
+      );
+      expect(logContent, contains('DONE'));
+    } finally {
+      if (root.existsSync()) {
+        await root.delete(recursive: true);
+      }
+    }
+  });
 }

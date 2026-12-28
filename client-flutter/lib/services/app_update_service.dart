@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.8';
+const String kAppVersion = '1.2.9';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -772,28 +772,41 @@ class AppUpdateService extends ChangeNotifier {
 
       final changedFilesJsonPath =
           '${updateDir.path}${Platform.pathSeparator}changed_files.json';
-      await File(changedFilesJsonPath).writeAsString(
-        jsonEncode({
-          'version': release.version,
-          'zips': downloadedZipPaths,
-          'files': plan.changedFiles.map((f) => f.path).toList(),
-        }),
-      );
-
-      final scriptPath =
-          '${updateDir.path}${Platform.pathSeparator}apply-delta.ps1';
-      await File(scriptPath).writeAsString(
-        _buildApplyDeltaPs1(
-          clientPid: pid,
-          installDir: installDir.path,
-          updateDir: updateDir.path,
-          planJsonPath: changedFilesJsonPath,
+      await File(changedFilesJsonPath).writeAsBytes(
+        utf8.encode(
+          jsonEncode({
+            'version': release.version,
+            'zips': downloadedZipPaths,
+            'files': plan.changedFiles.map((f) => f.path).toList(),
+          }),
         ),
       );
 
+      final logPath =
+          '$tempRoot${Platform.pathSeparator}DeskLink-Delta-last.log';
+      final scriptPath =
+          '${updateDir.path}${Platform.pathSeparator}apply-delta.ps1';
+      // 必须写入 UTF-8 BOM (EF BB BF)，否则中文 Windows PowerShell 5.1 会按 GBK 解码导致中文路径/脚本语法崩溃！
+      final scriptText = buildApplyDeltaPs1(
+        clientPid: pid,
+        installDir: installDir.path,
+        updateDir: updateDir.path,
+        planJsonPath: changedFilesJsonPath,
+        logPath: logPath,
+      );
+      await File(scriptPath).writeAsBytes([
+        0xEF,
+        0xBB,
+        0xBF,
+        ...utf8.encode(scriptText),
+      ]);
+
       if (needsAdmin) {
-        // 装在 C:\Program Files 等受保护目录时自动弹一次 UAC 提权覆盖差异文件
-        await Process.start(
+        // 使用 UTF-16LE Base64 -EncodedCommand 彻底规避引号与中文/空格路径转义问题，并等待 UAC 确认结果
+        final escapedPsPath = scriptPath.replaceAll("'", "''");
+        final launchCmd =
+            "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"$escapedPsPath\"'";
+        final launchRes = await Process.run(
           'powershell.exe',
           [
             '-NoProfile',
@@ -801,11 +814,18 @@ class AppUpdateService extends ChangeNotifier {
             'Bypass',
             '-WindowStyle',
             'Hidden',
-            '-Command',
-            'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File","$scriptPath")',
+            '-EncodedCommand',
+            encodePowerShellCommand(launchCmd),
           ],
-          mode: ProcessStartMode.detached,
         );
+        if (launchRes.exitCode != 0) {
+          throw ProcessException(
+            'powershell.exe',
+            const ['RunAs'],
+            '未授予管理员权限（已取消 UAC），无法覆盖安装目录文件',
+            launchRes.exitCode,
+          );
+        }
       } else {
         // 用户目录 / 便携目录直接免 UAC 秒级覆盖
         await Process.start(
@@ -823,7 +843,7 @@ class AppUpdateService extends ChangeNotifier {
         );
       }
 
-      await Future<void>.delayed(const Duration(milliseconds: 450));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
       try {
         await _windowChannel.invokeMethod<void>('exitApp');
       } catch (_) {
@@ -856,72 +876,125 @@ class AppUpdateService extends ChangeNotifier {
     }
   }
 
-  String _buildApplyDeltaPs1({
+  /// 将 PowerShell 命令编码为 UTF-16LE Base64，供 -EncodedCommand 安全传递（免疫空格/引号/中文路径）
+  static String encodePowerShellCommand(String command) {
+    final units = command.codeUnits;
+    final bytes = Uint8List(units.length * 2);
+    for (var i = 0; i < units.length; i++) {
+      bytes[i * 2] = units[i] & 0xFF;
+      bytes[i * 2 + 1] = (units[i] >> 8) & 0xFF;
+    }
+    return base64Encode(bytes);
+  }
+
+  /// 生成纯 ASCII 逻辑 + UTF-8 BOM 兼容 PowerShell 5.1 的增量文件应用脚本
+  static String buildApplyDeltaPs1({
     required int clientPid,
     required String installDir,
     required String updateDir,
     required String planJsonPath,
+    required String logPath,
+    bool relaunchClient = true,
   }) {
     final escapedInstall = installDir.replaceAll("'", "''");
     final escapedUpdate = updateDir.replaceAll("'", "''");
     final escapedPlan = planJsonPath.replaceAll("'", "''");
+    final escapedLog = logPath.replaceAll("'", "''");
+    final relaunchFlag = relaunchClient ? r'$true' : r'$false';
     return '''
 \$ErrorActionPreference = 'Stop'
 \$installDir = '$escapedInstall'
 \$updateDir = '$escapedUpdate'
-\$plan = Get-Content -Path '$escapedPlan' -Encoding UTF8 -Raw | ConvertFrom-Json
+\$planPath = '$escapedPlan'
+\$logPath = '$escapedLog'
+\$relaunch = $relaunchFlag
 
-# 1. 等待旧版主程序退出并释放文件锁
-for (\$i = 0; \$i -lt 40; \$i++) {
-    if (-not (Get-Process -Id $clientPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 250
-}
-Stop-Process -Name 'desklink_client','desklink-host','ffmpeg' -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-
-# 2. 仅解压本次下载的差异模块包
-\$stageDir = Join-Path \$updateDir 'stage'
-if (Test-Path \$stageDir) { Remove-Item -Path \$stageDir -Recurse -Force }
-New-Item -ItemType Directory -Path \$stageDir -Force | Out-Null
-foreach (\$zip in \$plan.zips) {
-    Expand-Archive -Path \$zip -DestinationPath \$stageDir -Force
+function Write-Log([string]\$msg) {
+    try {
+        \$line = "[\$(Get-Date -Format 'HH:mm:ss')] \$msg"
+        Add-Content -Path \$logPath -Value \$line -Encoding UTF8
+    } catch {}
 }
 
-# 3. 精准覆盖变更文件（跳过未变动的大文件如 ffmpeg.exe / libwebrtc.dll）
-foreach (\$rel in \$plan.files) {
-    \$relWin = \$rel.Replace('/', '\\')
-    \$src = Join-Path \$stageDir \$relWin
-    \$dst = Join-Path \$installDir \$relWin
-    if (Test-Path \$src) {
-        \$parent = Split-Path -Parent \$dst
-        if (!(Test-Path \$parent)) { New-Item -ItemType Directory -Path \$parent -Force | Out-Null }
-        Copy-Item -Path \$src -Destination \$dst -Force
+try {
+    Set-Content -Path \$logPath -Value "=== DeskLink Delta Update ===" -Encoding UTF8
+    Write-Log "installDir=\$installDir"
+    \$plan = Get-Content -Path \$planPath -Encoding UTF8 -Raw | ConvertFrom-Json
+
+    if ($clientPid -gt 0) {
+        for (\$i = 0; \$i -lt 40; \$i++) {
+            if (-not (Get-Process -Id $clientPid -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 250
+        }
     }
-}
-
-# 4. 同步更新 Windows「应用与功能」版本号显示（若存在注册表项）
-\$ver = \$plan.version
-foreach (\$regRoot in @(
-    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1',
-    'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1'
-)) {
-    if (Test-Path \$regRoot) {
-        try {
-            Set-ItemProperty -Path \$regRoot -Name 'DisplayVersion' -Value \$ver -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path \$regRoot -Name 'DisplayName' -Value "DeskLink 远程控制 (\$ver)" -ErrorAction SilentlyContinue
-        } catch {}
+    if (\$relaunch) {
+        Stop-Process -Name 'desklink_client','desklink-host','ffmpeg' -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
     }
-}
 
-# 5. 自动重新拉起新版 DeskLink
-\$clientExe = Join-Path \$installDir 'desklink_client.exe'
-if (Test-Path \$clientExe) {
-    Start-Process -FilePath \$clientExe -WorkingDirectory \$installDir
-}
+    \$stageDir = Join-Path \$updateDir 'stage'
+    if (Test-Path \$stageDir) { Remove-Item -Path \$stageDir -Recurse -Force }
+    New-Item -ItemType Directory -Path \$stageDir -Force | Out-Null
 
-# 6. 清理临时目录
-Start-Sleep -Seconds 2
-Remove-Item -Path \$updateDir -Recurse -Force -ErrorAction SilentlyContinue
+    foreach (\$zip in @(\$plan.zips)) {
+        Write-Log "extracting \$zip"
+        Expand-Archive -Path \$zip -DestinationPath \$stageDir -Force
+    }
+
+    foreach (\$rel in @(\$plan.files)) {
+        \$relWin = \$rel.Replace('/', '\\')
+        \$src = Join-Path \$stageDir \$relWin
+        \$dst = Join-Path \$installDir \$relWin
+        if (Test-Path \$src) {
+            \$parent = Split-Path -Parent \$dst
+            if (!(Test-Path \$parent)) { New-Item -ItemType Directory -Path \$parent -Force | Out-Null }
+            \$copied = \$false
+            for (\$try = 0; \$try -lt 12; \$try++) {
+                try {
+                    Copy-Item -Path \$src -Destination \$dst -Force
+                    \$copied = \$true
+                    break
+                } catch {
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+            if (-not \$copied) {
+                throw "Failed to copy \$relWin"
+            }
+            Write-Log "updated \$relWin"
+        }
+    }
+
+    \$ver = [string]\$plan.version
+    if (\$relaunch -and \$ver) {
+        foreach (\$regRoot in @(
+            'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1',
+            'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1'
+        )) {
+            if (Test-Path \$regRoot) {
+                try {
+                    Set-ItemProperty -Path \$regRoot -Name 'DisplayVersion' -Value \$ver -ErrorAction SilentlyContinue
+                    Set-ItemProperty -Path \$regRoot -Name 'DisplayName' -Value "DeskLink (\$ver)" -ErrorAction SilentlyContinue
+                } catch {}
+            }
+        }
+    }
+
+    if (\$relaunch) {
+        \$clientExe = Join-Path \$installDir 'desklink_client.exe'
+        if (Test-Path \$clientExe) {
+            Write-Log "relaunching \$clientExe"
+            Start-Process -FilePath \$clientExe -WorkingDirectory \$installDir
+        }
+    }
+
+    Write-Log "DONE"
+    Start-Sleep -Seconds 1
+    Remove-Item -Path \$updateDir -Recurse -Force -ErrorAction SilentlyContinue
+} catch {
+    Write-Log "ERROR: \$(\$_.Exception.Message)"
+    exit 1
+}
 ''';
   }
 
