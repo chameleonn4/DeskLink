@@ -6,6 +6,7 @@ description = "DeskLink Windows 高性能远程控制被控端（DXGI + NVENC + 
 
 [dependencies]
 anyhow = "1.0"
+async-trait = "0.1"
 base64 = "0.22"
 bytes = "1.10"
 clap = { version = "4.5", features = ["derive", "env"] }

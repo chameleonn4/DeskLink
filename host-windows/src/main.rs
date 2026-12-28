@@ -10,6 +10,7 @@ mod file_transfer;
 mod input;
 mod privacy;
 mod rate_control;
+mod retransmit;
 mod rtc;
 mod signaling;
 

@@ -1146,7 +1146,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   Widget _buildExpandedToolbar(BuildContext context) {
     final stats = _controller.telemetry;
     final mbps = (stats.bitrateKbps / 1000.0).toStringAsFixed(1);
-    final rttSuffix = _controller.rttMs != null ? ' · ${_controller.rttMs}ms' : '';
+    final rttSuffix = _controller.rttMs != null ? ' · 延迟 ${_controller.rttMs}ms' : '';
     return LiquidGlassSurface(
       variant: LiquidGlassVariant.clearOverMedia,
       reduceTransparency: widget.preferences.reduceTransparency,
@@ -1178,7 +1178,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                   const SizedBox(width: 6),
                   Text(
                     stats.fps > 0
-                        ? '${stats.fps.toStringAsFixed(0)} FPS · $mbps Mbps$rttSuffix'
+                        ? '${stats.fps.toStringAsFixed(0)} FPS · 画面流量 $mbps Mbps$rttSuffix'
                         : _controller.remoteDeviceName,
                     style: const TextStyle(
                       color: CupertinoColors.white,

@@ -35,7 +35,7 @@ impl Default for StreamSettings {
 /// 编码器 VBV 缓冲（kbit），决定单个关键帧的最大体积
 fn vbv_kbits(maxrate_kbps: u32, limit_bursts: bool) -> u32 {
     if limit_bursts {
-        (maxrate_kbps / 15).clamp(200, 1200)
+        (maxrate_kbps / 15).clamp(120, 1200)
     } else {
         (maxrate_kbps / 16).clamp(600, 1500)
     }
@@ -609,10 +609,10 @@ struct RateArgs {
 }
 
 fn hardware_rate(s: &StreamSettings) -> RateArgs {
-    let max_kbps = s.bitrate_kbps.clamp(2000, 24000);
+    let max_kbps = s.bitrate_kbps.clamp(800, 24000);
     RateArgs {
         fps: s.fps.max(1),
-        target_kbps: (max_kbps * 3 / 4).max(1500),
+        target_kbps: max_kbps * 3 / 4,
         max_kbps,
         vbv_kbits: vbv_kbits(max_kbps, s.limit_bursts),
     }
@@ -620,7 +620,7 @@ fn hardware_rate(s: &StreamSettings) -> RateArgs {
 
 /// CPU 软编 2K 120Hz 会占满处理器反而更卡，限制在 60 帧
 fn software_rate(s: &StreamSettings) -> RateArgs {
-    let max_kbps = s.bitrate_kbps.clamp(2000, 12000);
+    let max_kbps = s.bitrate_kbps.clamp(800, 12000);
     RateArgs {
         fps: s.fps.clamp(1, 60),
         target_kbps: max_kbps,

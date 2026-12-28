@@ -11,6 +11,7 @@ use crate::input::{
 };
 use crate::privacy::{PrivacyPreset, PrivacyShieldManager};
 use crate::rate_control::{FeedbackWindow, RateController};
+use crate::retransmit::{LinkRtt, RetransmitLimiter};
 use anyhow::Result;
 use base64::Engine;
 use bytes::Bytes;
@@ -20,7 +21,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
@@ -57,7 +58,8 @@ struct CapturePipeline {
 enum VideoFeedback {
     KeyframeRequest,
     Nack(Vec<u16>),
-    Report(LossReport),
+    /// 累计丢包计数，以及往返时延（尚未收到过发送报告时为空）
+    Report(LossReport, Option<Duration>),
 }
 
 /// 接收报告中的累计计数。不使用 fraction_lost：随 NACK/PLI 附带的报告只覆盖几个包，比例会严重失真
@@ -85,6 +87,25 @@ impl LossReport {
         let lost = (self.total_lost - start.total_lost).max(0);
         (expected, (lost as f64 / expected as f64).min(1.0))
     }
+}
+
+/// NTP 时间戳的中间 32 位（单位 1/65536 秒），与 RTCP 报告中的 LSR 字段同格式
+fn ntp_middle(now: SystemTime) -> u32 {
+    const UNIX_TO_NTP_SECS: u64 = 2_208_988_800;
+    let d = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = d.as_secs() + UNIX_TO_NTP_SECS;
+    ((secs << 16) | ((d.subsec_nanos() as u64) << 16) / 1_000_000_000) as u32
+}
+
+/// RFC 3550 6.4.1：往返时延 = 当前时间 - LSR - DLSR。无发送报告或系统时间跳变时返回空
+fn report_rtt(now: u32, last_sender_report: u32, delay: u32) -> Option<Duration> {
+    if last_sender_report == 0 {
+        return None;
+    }
+    let ticks = now.wrapping_sub(last_sender_report).wrapping_sub(delay) as i32;
+    // 时延极小时，两端时钟的取整误差可能得到略小于零的值
+    let rtt = Duration::from_secs_f64(ticks.max(0) as f64 / 65536.0);
+    (ticks > -655 && rtt < Duration::from_secs(10)).then_some(rtt)
 }
 
 /// 一个统计周期至少需要的包数，样本太少时继续累积
@@ -138,6 +159,8 @@ pub struct RtcSession {
     /// 该机器不支持两条管线短暂并存（如显卡编码会话数受限）
     seamless_unsupported: Arc<AtomicBool>,
     rate: Mutex<RateController>,
+    /// 累计发送的画面字节数，供码率调节判断拥堵是否由画面数据造成
+    video_bytes_sent: Arc<AtomicU64>,
     rtp_clock: Arc<std::sync::Mutex<RtpClock>>,
     active_display: Arc<Mutex<DisplayInfo>>,
     control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
@@ -217,6 +240,8 @@ impl RtcSession {
         media_engine.register_default_codecs()?;
 
         let mut registry = Registry::new();
+        let link_rtt = Arc::new(LinkRtt::default());
+        registry.add(Box::new(RetransmitLimiter::new(Arc::clone(&link_rtt))));
         registry = register_default_interceptors(registry, &mut media_engine)?;
 
         // 净化 ICE 网卡与 IP：启用本机 127.0.0.1 回环候选，放行 Tailscale/EasyTier 异地组网网卡，
@@ -352,6 +377,7 @@ impl RtcSession {
             switching: Arc::new(AtomicBool::new(false)),
             seamless_unsupported: Arc::new(AtomicBool::new(false)),
             rate: Mutex::new(RateController::new()),
+            video_bytes_sent: Arc::new(AtomicU64::new(0)),
             rtp_clock: Arc::new(std::sync::Mutex::new(RtpClock::new(Instant::now()))),
             active_display: Arc::new(Mutex::new(selected_display)),
             control_dc: Arc::new(Mutex::new(None)),
@@ -367,7 +393,7 @@ impl RtcSession {
             disconnect_grace_seq: AtomicU64::new(0),
         });
 
-        session.spawn_video_feedback_loop(video_sender);
+        session.spawn_video_feedback_loop(video_sender, link_rtt);
 
         let sid_for_ice = session_id.clone();
         let sig_for_ice = signal_out_tx.clone();
@@ -927,6 +953,7 @@ impl RtcSession {
         let seamless_unsupported = Arc::clone(&self.seamless_unsupported);
         let mut session_stop_rx = self.stop_tx.subscribe();
         let rtp_clock = Arc::clone(&self.rtp_clock);
+        let video_bytes_sent = Arc::clone(&self.video_bytes_sent);
 
         let forward_task = tokio::spawn(async move {
             let mut first_frame = None;
@@ -1003,6 +1030,7 @@ impl RtcSession {
 
                 frames_in_window += 1;
                 bytes_in_window += frame_len;
+                video_bytes_sent.fetch_add(frame_len as u64, Ordering::Relaxed);
 
                 let elapsed = last_stats_at.elapsed();
                 if elapsed >= Duration::from_secs(1) {
@@ -1039,8 +1067,12 @@ impl RtcSession {
         }
     }
 
-    /// 读取控制端的 RTCP 反馈：收到 PLI/FIR 立即补发关键帧，持续丢包时自动降低码率
-    fn spawn_video_feedback_loop(self: &Arc<Self>, sender: Arc<RTCRtpSender>) {
+    /// 读取控制端的 RTCP 反馈：收到 PLI/FIR 立即补发关键帧，时延升高或持续丢包时自动降低码率
+    fn spawn_video_feedback_loop(
+        self: &Arc<Self>,
+        sender: Arc<RTCRtpSender>,
+        link_rtt: Arc<LinkRtt>,
+    ) {
         let (fb_tx, mut fb_rx) = mpsc::unbounded_channel::<VideoFeedback>();
 
         tokio::spawn(async move {
@@ -1069,10 +1101,14 @@ impl RtcSession {
                         })
                     } else if let Some(r) = any.downcast_ref::<ReceiverReport>() {
                         r.reports.iter().find(|x| x.ssrc == ssrc).map(|x| {
-                            VideoFeedback::Report(LossReport::new(
-                                x.total_lost,
-                                x.last_sequence_number,
-                            ))
+                            VideoFeedback::Report(
+                                LossReport::new(x.total_lost, x.last_sequence_number),
+                                report_rtt(
+                                    ntp_middle(SystemTime::now()),
+                                    x.last_sender_report,
+                                    x.delay,
+                                ),
+                            )
                         })
                     } else {
                         None
@@ -1094,6 +1130,8 @@ impl RtcSession {
             let mut window_start: Option<LossReport> = None;
             let mut latest: Option<LossReport> = None;
             let mut keyframe_requested = false;
+            let mut min_rtt: Option<Duration> = None;
+            let mut sent_mark = (Instant::now(), 0u64);
 
             loop {
                 tokio::select! {
@@ -1101,7 +1139,11 @@ impl RtcSession {
                     ev = fb_rx.recv() => match ev {
                         None => break,
                         Some(VideoFeedback::Nack(seqs)) => nacked.extend(seqs),
-                        Some(VideoFeedback::Report(report)) => {
+                        Some(VideoFeedback::Report(report, rtt)) => {
+                            if let Some(rtt) = rtt {
+                                link_rtt.set(rtt);
+                            }
+                            min_rtt = min_rtt.into_iter().chain(rtt).min();
                             if window_start.is_none() {
                                 window_start = Some(report);
                                 nacked.clear();
@@ -1129,9 +1171,15 @@ impl RtcSession {
                         }
                         // 重传补回的包不计入累计丢包，因此同时参考 NACK 数量
                         let nack_loss = (nacked.len() as f64 / expected as f64).min(1.0);
+                        let sent = sess.video_bytes_sent.load(Ordering::Relaxed);
+                        let secs = sent_mark.0.elapsed().as_secs_f64().max(0.001);
+                        let sent_kbps = ((sent - sent_mark.1) as f64 * 8.0 / 1000.0 / secs) as u32;
+                        sent_mark = (Instant::now(), sent);
                         let window = FeedbackWindow {
                             loss: nack_loss.max(unrecovered_loss),
                             unrecovered_loss,
+                            rtt: min_rtt.take(),
+                            sent_kbps,
                             keyframe_requested,
                         };
                         nacked.clear();
@@ -1141,14 +1189,16 @@ impl RtcSession {
                         if sess.switching.load(Ordering::SeqCst) {
                             continue;
                         }
+                        let base_kbps = sess.stream_settings.lock().await.bitrate_kbps;
                         let (changed, level) = {
                             let mut rate = sess.rate.lock().await;
-                            (rate.on_window(Instant::now(), window), rate.level())
+                            (rate.on_window(Instant::now(), window, base_kbps), rate.level())
                         };
                         if changed {
                             info!(
-                                "[RTC {}] 丢包率 {:.1}%，自动切换到码率档位 {level}",
+                                "[RTC {}] 往返时延 {}ms，丢包率 {:.1}%，发送 {sent_kbps}kbps，自动切换到码率档位 {level}",
                                 sess.session_id,
+                                window.rtt.unwrap_or_default().as_millis(),
                                 window.loss * 100.0
                             );
                             if !sess.switch_capture_seamlessly().await {
@@ -1192,6 +1242,19 @@ mod tests {
             ticks += (d.as_secs_f64() * 90_000.0) as u64;
             assert!((ticks as f64 / 90.0 - ms).abs() < 0.05, "{ticks} vs {ms}");
         }
+    }
+
+    #[test]
+    fn test_report_rtt_from_sender_report_timestamps() {
+        let t0 = SystemTime::now();
+        let now = ntp_middle(t0 + Duration::from_millis(350));
+        // 对端收到发送报告后等了 250ms 才回报 -> 往返 100ms
+        let rtt = report_rtt(now, ntp_middle(t0), 65536 / 4).unwrap();
+        assert!((rtt.as_secs_f64() - 0.1).abs() < 0.001, "{rtt:?}");
+        assert_eq!(report_rtt(now, 0, 0), None);
+        assert_eq!(report_rtt(1000, 1002, 0), Some(Duration::ZERO));
+        // 本机时间被回拨
+        assert_eq!(report_rtt(0, 65536 * 30, 0), None);
     }
 
     #[test]
