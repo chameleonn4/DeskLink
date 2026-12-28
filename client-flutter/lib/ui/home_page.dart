@@ -26,7 +26,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   static const MethodChannel _trayChannel =
       MethodChannel('com.desklink/window_tray');
 
@@ -46,6 +46,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _accountService.addListener(_onAccountUpdate);
     _updateService.addListener(_onUpdateServiceChanged);
     _updateService.startAutoCheck();
@@ -54,11 +55,19 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _accountService.removeListener(_onAccountUpdate);
     _accountService.dispose();
     _updateService.removeListener(_onUpdateServiceChanged);
     _updateService.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _updateService.checkIfStale();
+    }
   }
 
   void _onUpdateServiceChanged() {
@@ -2177,108 +2186,159 @@ class _HomePageState extends State<HomePage> {
       );
     }
 
-    // 2. 检测到新版本且未手动折叠：右上角醒目推送胶囊（支持一键打开更新弹窗或暂收起）
+    // 2. 检测到新版本且未手动折叠：右上角醒目推送胶囊 + 角落红点提醒（支持一键打开更新弹窗或暂收起）
     if (hasUpdate && latest != null && !_updateService.dismissedBanner) {
-      return LiquidGlassSurface(
-        variant: LiquidGlassVariant.regular,
-        reduceTransparency: _prefs.reduceTransparency,
-        borderRadius: BorderRadius.circular(999),
-        padding: const EdgeInsets.fromLTRB(5, 4, 4, 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TactileButton(
-              variant: TactileButtonVariant.primary,
-              size: TactileButtonSize.compact,
-              borderRadius: 999,
-              onPressed: _openUpdateModal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: const BoxDecoration(
-                      color: CupertinoColors.white,
-                      shape: BoxShape.circle,
-                    ),
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          LiquidGlassSurface(
+            variant: LiquidGlassVariant.regular,
+            reduceTransparency: _prefs.reduceTransparency,
+            borderRadius: BorderRadius.circular(999),
+            padding: const EdgeInsets.fromLTRB(5, 4, 4, 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TactileButton(
+                  variant: TactileButtonVariant.primary,
+                  size: TactileButtonSize.compact,
+                  borderRadius: 999,
+                  onPressed: _openUpdateModal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFF3B30),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: CupertinoColors.white,
+                            width: 1.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _updateService.canUseDeltaUpdate &&
+                                _updateService.deltaPlan != null
+                            ? '新版本 v${latest.version} · 增量 ${_updateService.deltaPlan!.formattedDownloadSize}'
+                            : '发现新版本 v${latest.version} · 立即更新',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: CupertinoColors.white,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _updateService.canUseDeltaUpdate &&
-                            _updateService.deltaPlan != null
-                        ? '新版本 v${latest.version} · 增量 ${_updateService.deltaPlan!.formattedDownloadSize}'
-                        : '发现新版本 v${latest.version} · 立即更新',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: CupertinoColors.white,
-                    ),
+                ),
+                const SizedBox(width: 2),
+                TactileButton(
+                  variant: TactileButtonVariant.ghost,
+                  size: TactileButtonSize.compact,
+                  borderRadius: 999,
+                  leadingIcon: CupertinoIcons.xmark,
+                  onPressed: _updateService.dismissBannerForSession,
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            top: -2,
+            right: -2,
+            child: IgnorePointer(
+              child: Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF3B30),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: AppleTokens.bgGrouped(context),
+                    width: 1.8,
                   ),
-                ],
+                ),
               ),
             ),
-            const SizedBox(width: 2),
-            TactileButton(
-              variant: TactileButtonVariant.ghost,
-              size: TactileButtonSize.compact,
-              borderRadius: 999,
-              leadingIcon: CupertinoIcons.xmark,
-              onPressed: _updateService.dismissBannerForSession,
-            ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
-    // 3. 常规状态：右上角轻量版本/检查更新入口（若有未读更新则保留彩色提醒圆点）
-    return LiquidGlassSurface(
-      variant: LiquidGlassVariant.regular,
-      reduceTransparency: _prefs.reduceTransparency,
-      borderRadius: BorderRadius.circular(999),
-      padding: const EdgeInsets.all(3),
-      child: TactileButton(
-        variant: TactileButtonVariant.ghost,
-        size: TactileButtonSize.compact,
-        borderRadius: 999,
-        onPressed: () {
-          if (!hasUpdate && phase != UpdatePhase.checking) {
-            _updateService.checkForUpdates(silent: false);
-          }
-          _openUpdateModal();
-        },
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (phase == UpdatePhase.checking)
-              const CupertinoActivityIndicator(radius: 6.5)
-            else
-              Container(
-                width: 7,
-                height: 7,
+    // 3. 常规状态：右上角版本号胶囊（有新版本时在版本号右上角常驻醒目红点提醒）
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        LiquidGlassSurface(
+          variant: LiquidGlassVariant.regular,
+          reduceTransparency: _prefs.reduceTransparency,
+          borderRadius: BorderRadius.circular(999),
+          padding: const EdgeInsets.all(3),
+          child: TactileButton(
+            variant: TactileButtonVariant.ghost,
+            size: TactileButtonSize.compact,
+            borderRadius: 999,
+            onPressed: () {
+              if (!hasUpdate && phase != UpdatePhase.checking) {
+                _updateService.checkForUpdates(silent: false);
+              }
+              _openUpdateModal();
+            },
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (phase == UpdatePhase.checking)
+                  const CupertinoActivityIndicator(radius: 6.5)
+                else
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: hasUpdate
+                          ? const Color(0xFFFF3B30)
+                          : AppleTokens.green(context),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                Text(
+                  hasUpdate && latest != null
+                      ? 'v$kAppVersion · 有新版'
+                      : 'v$kAppVersion',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: hasUpdate
+                        ? const Color(0xFFFF3B30)
+                        : AppleTokens.label2(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (hasUpdate)
+          Positioned(
+            top: -2,
+            right: -2,
+            child: IgnorePointer(
+              child: Container(
+                width: 10,
+                height: 10,
                 decoration: BoxDecoration(
-                  color: hasUpdate
-                      ? AppleTokens.accentFill(context)
-                      : AppleTokens.green(context),
+                  color: const Color(0xFFFF3B30),
                   shape: BoxShape.circle,
+                  border: Border.all(
+                    color: AppleTokens.bgGrouped(context),
+                    width: 1.8,
+                  ),
                 ),
               ),
-            const SizedBox(width: 6),
-            Text(
-              hasUpdate && latest != null
-                  ? 'v${latest.version} 可更新'
-                  : 'v$kAppVersion',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: hasUpdate
-                    ? AppleTokens.accentText(context)
-                    : AppleTokens.label2(context),
-              ),
             ),
-          ],
-        ),
-      ),
+          ),
+      ],
     );
   }
 
@@ -2414,6 +2474,19 @@ class _HomePageState extends State<HomePage> {
                                     fontWeight: FontWeight.w500,
                                     color: AppleTokens.green(ctx),
                                   ),
+                                ),
+                              ),
+                            ],
+                            if (hasUpdate &&
+                                !useDelta &&
+                                !_updateService.analyzingDelta &&
+                                _updateService.deltaFallbackNote != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                _updateService.deltaFallbackNote!,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppleTokens.orange(ctx),
                                 ),
                               ),
                             ],

@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.7';
+const String kAppVersion = '1.2.8';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -354,6 +355,9 @@ class AppUpdateService extends ChangeNotifier {
   bool _analyzingDelta = false;
   bool get analyzingDelta => _analyzingDelta;
 
+  String? _deltaFallbackNote;
+  String? get deltaFallbackNote => _deltaFallbackNote;
+
   Future<void>? _deltaAnalysisFuture;
 
   double _downloadProgress = 0;
@@ -405,9 +409,24 @@ class AppUpdateService extends ChangeNotifier {
       checkForUpdates(silent: true);
     });
     _periodicTimer?.cancel();
-    _periodicTimer = Timer.periodic(const Duration(hours: 4), (_) {
+    // 每 30 分钟静默检查一次新版本，及时点亮右上角红点提醒
+    _periodicTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       checkForUpdates(silent: true);
     });
+  }
+
+  /// 窗口切回前台时若距上次检查超过 5 分钟，自动静默检查更新以点亮红点
+  void checkIfStale() {
+    if (_disposed ||
+        kIsWeb ||
+        Platform.environment.containsKey('FLUTTER_TEST') ||
+        isBusy) {
+      return;
+    }
+    final last = _lastCheckedAt;
+    if (last == null || DateTime.now().difference(last).inMinutes >= 5) {
+      checkForUpdates(silent: true);
+    }
   }
 
   void dismissBannerForSession() {
@@ -556,34 +575,49 @@ class AppUpdateService extends ChangeNotifier {
   Future<void> _prepareDeltaPlan(ReleaseUpdateInfo release) async {
     if (_disposed || !release.hasDeltaManifest) return;
     _analyzingDelta = true;
+    _deltaFallbackNote = null;
     _safeNotify();
 
     HttpClient? client;
     try {
-      client = await _createHttpClient(timeout: const Duration(seconds: 12));
+      client = await _createHttpClient(timeout: const Duration(seconds: 15));
       final req = await client.getUrl(Uri.parse(release.deltaManifestUrl));
       req.headers.set('User-Agent', 'DeskLink/$kAppVersion');
-      final res = await req.close().timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) return;
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        _deltaFallbackNote = '增量清单返回 HTTP ${res.statusCode}，已切换完整包';
+        return;
+      }
       final raw = await res.transform(utf8.decoder).join();
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       final manifest = DeltaManifest.parseJson(
         decoded,
         assetUrls: release.assetDownloadUrls,
       );
-      if (manifest == null) return;
+      if (manifest == null) {
+        _deltaFallbackNote = '增量清单解析失败，已切换完整包';
+        return;
+      }
 
-      final installDir = File(Platform.resolvedExecutable).parent;
-      final plan = await computeDeltaPlanForDirectory(
-        manifest: manifest,
-        installDir: installDir,
-        fullSetupBytes: release.setupSizeBytes,
+      final installDirPath = File(Platform.resolvedExecutable).parent.path;
+      final fullSetupBytes = release.setupSizeBytes;
+      // 放到独立后台 Isolate 执行全目录 SHA-256 比对，完全不阻塞 UI 主线程
+      final plan = await Isolate.run(
+        () => computeDeltaPlanForDirectory(
+          manifest: manifest,
+          installDir: Directory(installDirPath),
+          fullSetupBytes: fullSetupBytes,
+        ),
       );
       if (!_disposed && _latestRelease?.version == release.version) {
         _deltaPlan = plan;
+        if (!plan.isIncremental) {
+          _deltaFallbackNote =
+              '检测到 ${plan.changedFiles.length} 个文件变化（需下载 ${plan.formattedDownloadSize}），改用完整安装包更省时';
+        }
       }
-    } catch (_) {
-      // 增量分析失败时静默降级为完整 Setup.exe 升级，不影响主更新流程
+    } catch (e) {
+      _deltaFallbackNote = '拉取增量清单异常（已回退完整包）：$e';
     } finally {
       client?.close(force: true);
       _analyzingDelta = false;
