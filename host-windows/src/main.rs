@@ -9,6 +9,7 @@ mod display_control;
 mod file_transfer;
 mod input;
 mod privacy;
+mod rate_control;
 mod rtc;
 mod signaling;
 

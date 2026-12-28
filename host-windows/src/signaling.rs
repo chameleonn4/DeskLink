@@ -422,6 +422,7 @@ fn parse_preferences(prefs: Option<&Value>, config: &HostConfig) -> StreamSettin
         bitrate_kbps: config.default_bitrate_kbps,
         quality_preset: "ultra_2k_120".to_string(),
         draw_mouse: true,
+        limit_bursts: false,
     };
     if let Some(p) = prefs {
         if let Some(d) = p.get("displayId").and_then(|v| v.as_u64()) {

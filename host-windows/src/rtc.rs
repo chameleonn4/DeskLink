@@ -10,6 +10,7 @@ use crate::input::{
     detect_cursor_shape, handle_input_event, release_key_code, release_modifier_keys, InputEvent,
 };
 use crate::privacy::{PrivacyPreset, PrivacyShieldManager};
+use crate::rate_control::{FeedbackWindow, RateController};
 use anyhow::Result;
 use base64::Engine;
 use bytes::Bytes;
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch, Mutex};
+use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
@@ -36,9 +38,60 @@ use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
+use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtcp::receiver_report::ReceiverReport;
+use webrtc::rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::rtp_transceiver::rtp_sender::RTCRtpSender;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
+
+/// 一条正在运行的采集编码管线及其 RTP 转发任务
+struct CapturePipeline {
+    stop_tx: watch::Sender<bool>,
+    forward_task: JoinHandle<()>,
+}
+
+/// 控制端对视频流的 RTCP 反馈
+enum VideoFeedback {
+    KeyframeRequest,
+    Nack(Vec<u16>),
+    Report(LossReport),
+}
+
+/// 接收报告中的累计计数。不使用 fraction_lost：随 NACK/PLI 附带的报告只覆盖几个包，比例会严重失真
+#[derive(Clone, Copy)]
+struct LossReport {
+    total_lost: i32,
+    highest_seq: u32,
+}
+
+impl LossReport {
+    fn new(raw_total_lost: u32, highest_seq: u32) -> Self {
+        // RFC 3550：累计丢包数是 24 位有符号数（重传补回后可能减少）
+        Self {
+            total_lost: ((raw_total_lost << 8) as i32) >> 8,
+            highest_seq,
+        }
+    }
+
+    /// 自 start 以来应收到的包数与重传后仍丢失的比例
+    fn since(&self, start: &LossReport) -> (u32, f64) {
+        let expected = self.highest_seq.wrapping_sub(start.highest_seq);
+        if expected == 0 {
+            return (0, 0.0);
+        }
+        let lost = (self.total_lost - start.total_lost).max(0);
+        (expected, (lost as f64 / expected as f64).min(1.0))
+    }
+}
+
+/// 一个统计周期至少需要的包数，样本太少时继续累积
+const MIN_WINDOW_PACKETS: u32 = 50;
+
+/// 无缝切换时等待新管线首个关键帧的上限，超时则保留旧管线
+const SEAMLESS_SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct RtcSession {
     pub session_id: String,
@@ -50,7 +103,14 @@ pub struct RtcSession {
     audio_track: Arc<TrackLocalStaticSample>,
     audio_enabled: Arc<AtomicBool>,
     audio_started: AtomicBool,
-    capture_stop_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    capture: Mutex<Option<CapturePipeline>>,
+    /// 当前实际产出画面的编码器；无缝切换时沿用，避免误回退软编
+    active_encoder: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// 新管线已启动但尚未接管画面
+    switching: Arc<AtomicBool>,
+    /// 该机器不支持两条管线短暂并存（如显卡编码会话数受限）
+    seamless_unsupported: Arc<AtomicBool>,
+    rate: Mutex<RateController>,
     active_display: Arc<Mutex<DisplayInfo>>,
     control_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
     last_clipboard_hash: Arc<Mutex<String>>,
@@ -210,10 +270,6 @@ impl RtcSession {
         let video_sender = pc
             .add_track(Arc::clone(&video_track) as Arc<dyn TrackLocal + Send + Sync>)
             .await?;
-        tokio::spawn(async move {
-            let mut rtcp_buf = vec![0u8; 1500];
-            while let Ok((_, _)) = video_sender.read(&mut rtcp_buf).await {}
-        });
 
         // 2. 音频轨 (WASAPI Loopback -> Opus 48kHz 立体声)
         // 使用独立 Stream ID 与视频轨解耦，避免 libwebrtc 强制 A/V 唇音同步拖慢视频 80~150ms
@@ -263,7 +319,11 @@ impl RtcSession {
             audio_track,
             audio_enabled: Arc::new(AtomicBool::new(true)),
             audio_started: AtomicBool::new(false),
-            capture_stop_tx: Arc::new(Mutex::new(None)),
+            capture: Mutex::new(None),
+            active_encoder: Arc::new(std::sync::Mutex::new(None)),
+            switching: Arc::new(AtomicBool::new(false)),
+            seamless_unsupported: Arc::new(AtomicBool::new(false)),
+            rate: Mutex::new(RateController::new()),
             active_display: Arc::new(Mutex::new(selected_display)),
             control_dc: Arc::new(Mutex::new(None)),
             last_clipboard_hash: Arc::new(Mutex::new(initial_clip_hash)),
@@ -277,6 +337,8 @@ impl RtcSession {
             pressed_keys: Mutex::new(HashSet::new()),
             disconnect_grace_seq: AtomicU64::new(0),
         });
+
+        session.spawn_video_feedback_loop(video_sender);
 
         let sid_for_ice = session_id.clone();
         let sig_for_ice = signal_out_tx.clone();
@@ -552,6 +614,8 @@ impl RtcSession {
                                 s.draw_mouse = dm;
                             }
                         }
+                        // 用户主动切换画质：从所选档位重新评估网络
+                        self.rate.lock().await.reset();
                         self.start_or_restart_capture().await;
                     }
                     ControlCommand::AudioConfig { enabled } => {
@@ -640,7 +704,9 @@ impl RtcSession {
                         self.push_phase3_state().await;
                     }
                     ControlCommand::RequestKeyframe => {
-                        self.start_or_restart_capture().await;
+                        if !self.switch_capture_seamlessly().await {
+                            self.start_or_restart_capture().await;
+                        }
                     }
                 }
             }
@@ -771,19 +837,54 @@ impl RtcSession {
         });
     }
 
+    /// 立即停止旧管线并启动新管线（首次连接、切换显示器或用户调整画质）
     async fn start_or_restart_capture(&self) {
-        if let Some(prev_stop) = self.capture_stop_tx.lock().await.take() {
-            let _ = prev_stop.send(true);
+        let mut capture = self.capture.lock().await;
+        if let Some(prev) = capture.take() {
+            let _ = prev.stop_tx.send(true);
+            let _ = prev.forward_task.await;
         }
+        self.switching.store(false, Ordering::SeqCst);
+        *capture = Some(self.spawn_pipeline(None, None).await);
+    }
 
-        let settings = self.stream_settings.lock().await.clone();
+    /// 启动新管线，待其首个关键帧就绪后才停掉旧管线，画面不中断。
+    /// 返回 false 表示当前无法无缝切换（未在采集、正在切换或机器不支持）。
+    async fn switch_capture_seamlessly(&self) -> bool {
+        if self.seamless_unsupported.load(Ordering::SeqCst) {
+            return false;
+        }
+        let encoder = *self.active_encoder.lock().unwrap();
+        let mut capture = self.capture.lock().await;
+        if encoder.is_none() || capture.is_none() {
+            return false;
+        }
+        if self.switching.swap(true, Ordering::SeqCst) {
+            // 已有新管线即将带来关键帧
+            return true;
+        }
+        let prev = capture.take();
+        *capture = Some(self.spawn_pipeline(encoder, prev).await);
+        true
+    }
+
+    async fn spawn_pipeline(
+        &self,
+        only_encoder: Option<&'static str>,
+        previous: Option<CapturePipeline>,
+    ) -> CapturePipeline {
+        let settings = {
+            let base = self.stream_settings.lock().await.clone();
+            self.rate.lock().await.apply(&base)
+        };
         let (cap_stop_tx, cap_stop_rx) = watch::channel(false);
-        *self.capture_stop_tx.lock().await = Some(cap_stop_tx);
+        let mut forward_stop_rx = cap_stop_tx.subscribe();
 
         let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(2);
         let _cap_handle = spawn_capture_pipeline(
             self.ffmpeg_path.clone(),
             settings.clone(),
+            only_encoder,
             frame_tx,
             cap_stop_rx,
         );
@@ -792,72 +893,237 @@ impl RtcSession {
         let control_dc = Arc::clone(&self.control_dc);
         let active_display = Arc::clone(&self.active_display);
         let audio_enabled = Arc::clone(&self.audio_enabled);
+        let active_encoder = Arc::clone(&self.active_encoder);
+        let switching = Arc::clone(&self.switching);
+        let seamless_unsupported = Arc::clone(&self.seamless_unsupported);
         let mut session_stop_rx = self.stop_tx.subscribe();
         let nominal_frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
 
-        tokio::spawn(async move {
+        let forward_task = tokio::spawn(async move {
+            let mut first_frame = None;
+            if let Some(prev) = previous {
+                // 旧管线继续出画，直到新管线的首个关键帧到达
+                first_frame = tokio::select! {
+                    f = tokio::time::timeout(SEAMLESS_SWITCH_TIMEOUT, frame_rx.recv()) => f.ok().flatten(),
+                    _ = forward_stop_rx.changed() => None,
+                    _ = session_stop_rx.changed() => None,
+                };
+                let stopping = *forward_stop_rx.borrow() || *session_stop_rx.borrow();
+                if first_frame.is_none() && !stopping {
+                    warn!("新编码管线未能与旧管线并存，继续使用旧管线");
+                    seamless_unsupported.store(true, Ordering::SeqCst);
+                    switching.store(false, Ordering::SeqCst);
+                    // 关闭通道使新管线退出；本任务转为代管旧管线，直到被要求停止
+                    drop(frame_rx);
+                    let mut prev_task = prev.forward_task;
+                    tokio::select! {
+                        _ = forward_stop_rx.changed() => {}
+                        _ = session_stop_rx.changed() => {}
+                        _ = &mut prev_task => return,
+                    }
+                    let _ = prev.stop_tx.send(true);
+                    let _ = prev_task.await;
+                    return;
+                }
+                let _ = prev.stop_tx.send(true);
+                let _ = prev.forward_task.await;
+                switching.store(false, Ordering::SeqCst);
+                if stopping {
+                    return;
+                }
+            }
+
             let mut frames_in_window: u32 = 0;
             let mut bytes_in_window: usize = 0;
             let mut last_stats_at = Instant::now();
             let mut last_frame_at: Option<Instant> = None;
-            let mut encoder_name: String;
+
+            loop {
+                let frame = match first_frame.take() {
+                    Some(f) => f,
+                    None => tokio::select! {
+                        _ = session_stop_rx.changed() => break,
+                        _ = forward_stop_rx.changed() => break,
+                        maybe_frame = frame_rx.recv() => match maybe_frame {
+                            Some(f) => f,
+                            None => break,
+                        },
+                    },
+                };
+                let frame_len = frame.data.len();
+                let encoder_name = frame.encoder_name;
+                let now = Instant::now();
+                // 按真实挂钟帧间隔写入 RTP 时间戳，杜绝抖动缓冲膨胀导致的延迟拖影
+                let frame_duration = match last_frame_at {
+                    Some(prev) => now
+                        .saturating_duration_since(prev)
+                        .clamp(Duration::from_millis(2), Duration::from_millis(120)),
+                    None => {
+                        *active_encoder.lock().unwrap() = Some(encoder_name);
+                        nominal_frame_duration
+                    }
+                };
+                last_frame_at = Some(now);
+                let sample = Sample {
+                    data: frame.data,
+                    duration: frame_duration,
+                    ..Default::default()
+                };
+                if let Err(e) = video_track.write_sample(&sample).await {
+                    warn!("写入 WebRTC 视频帧失败: {e}");
+                    break;
+                }
+
+                frames_in_window += 1;
+                bytes_in_window += frame_len;
+
+                let elapsed = last_stats_at.elapsed();
+                if elapsed >= Duration::from_secs(1) {
+                    let fps = frames_in_window as f64 / elapsed.as_secs_f64();
+                    let bitrate_kbps =
+                        ((bytes_in_window as f64 * 8.0) / elapsed.as_secs_f64() / 1000.0) as u32;
+                    frames_in_window = 0;
+                    bytes_in_window = 0;
+                    last_stats_at = Instant::now();
+
+                    if let Some(dc) = control_dc.lock().await.as_ref() {
+                        let d = active_display.lock().await.clone();
+                        let stats_msg = json!({
+                            "t": "host_stats",
+                            "fps": (fps * 10.0).round() / 10.0,
+                            "bitrateKbps": bitrate_kbps,
+                            "encoder": encoder_name,
+                            "width": d.width,
+                            "height": d.height,
+                            "displayId": d.id,
+                            "audioActive": audio_enabled.load(Ordering::Relaxed),
+                        });
+                        if let Err(e) = dc.send_text(stats_msg.to_string()).await {
+                            error!("发送 host_stats 失败: {e}");
+                        }
+                    }
+                }
+            }
+        });
+
+        CapturePipeline {
+            stop_tx: cap_stop_tx,
+            forward_task,
+        }
+    }
+
+    /// 读取控制端的 RTCP 反馈：收到 PLI/FIR 立即补发关键帧，持续丢包时自动降低码率
+    fn spawn_video_feedback_loop(self: &Arc<Self>, sender: Arc<RTCRtpSender>) {
+        let (fb_tx, mut fb_rx) = mpsc::unbounded_channel::<VideoFeedback>();
+
+        tokio::spawn(async move {
+            let ssrc = sender
+                .get_parameters()
+                .await
+                .encodings
+                .first()
+                .map(|e| e.ssrc)
+                .unwrap_or_default();
+            while let Ok((packets, _)) = sender.read_rtcp().await {
+                for pkt in packets {
+                    let any = pkt.as_any();
+                    let event = if let Some(p) = any.downcast_ref::<PictureLossIndication>() {
+                        (p.media_ssrc == ssrc).then_some(VideoFeedback::KeyframeRequest)
+                    } else if let Some(f) = any.downcast_ref::<FullIntraRequest>() {
+                        f.fir
+                            .iter()
+                            .any(|e| e.ssrc == ssrc)
+                            .then_some(VideoFeedback::KeyframeRequest)
+                    } else if let Some(n) = any.downcast_ref::<TransportLayerNack>() {
+                        (n.media_ssrc == ssrc).then(|| {
+                            VideoFeedback::Nack(
+                                n.nacks.iter().flat_map(|p| p.packet_list()).collect(),
+                            )
+                        })
+                    } else if let Some(r) = any.downcast_ref::<ReceiverReport>() {
+                        r.reports.iter().find(|x| x.ssrc == ssrc).map(|x| {
+                            VideoFeedback::Report(LossReport::new(
+                                x.total_lost,
+                                x.last_sequence_number,
+                            ))
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(ev) = event {
+                        if fb_tx.send(ev).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        let weak = Arc::downgrade(self);
+        let mut stop_rx = self.stop_tx.subscribe();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut nacked: HashSet<u16> = HashSet::new();
+            let mut window_start: Option<LossReport> = None;
+            let mut latest: Option<LossReport> = None;
+            let mut keyframe_requested = false;
 
             loop {
                 tokio::select! {
-                    _ = session_stop_rx.changed() => {
-                        if *session_stop_rx.borrow() {
-                            break;
+                    _ = stop_rx.changed() => break,
+                    ev = fb_rx.recv() => match ev {
+                        None => break,
+                        Some(VideoFeedback::Nack(seqs)) => nacked.extend(seqs),
+                        Some(VideoFeedback::Report(report)) => {
+                            if window_start.is_none() {
+                                window_start = Some(report);
+                                nacked.clear();
+                            }
+                            latest = Some(report);
                         }
-                    }
-                    maybe_frame = frame_rx.recv() => {
-                        let Some(frame) = maybe_frame else { break; };
-                        let frame_len = frame.data.len();
-                        encoder_name = frame.encoder_name;
-                        let now = Instant::now();
-                        // 按真实挂钟帧间隔写入 RTP 时间戳，杜绝抖动缓冲膨胀导致的延迟拖影
-                        let frame_duration = match last_frame_at {
-                            Some(prev) => now
-                                .saturating_duration_since(prev)
-                                .clamp(Duration::from_millis(2), Duration::from_millis(120)),
-                            None => nominal_frame_duration,
-                        };
-                        last_frame_at = Some(now);
-                        let sample = Sample {
-                            data: frame.data,
-                            duration: frame_duration,
-                            ..Default::default()
-                        };
-                        if let Err(e) = video_track.write_sample(&sample).await {
-                            warn!("写入 WebRTC 视频帧失败: {e}");
-                            break;
+                        Some(VideoFeedback::KeyframeRequest) => {
+                            keyframe_requested = true;
+                            let Some(sess) = weak.upgrade() else { break; };
+                            if sess.rate.lock().await.allow_keyframe(Instant::now()) {
+                                info!("[RTC {}] 控制端请求关键帧，立即补发", sess.session_id);
+                                // 不支持无缝切换时等待下一个周期关键帧（最多 1 秒），不中断画面
+                                sess.switch_capture_seamlessly().await;
+                            }
                         }
+                    },
+                    _ = tick.tick() => {
+                        let Some(sess) = weak.upgrade() else { break; };
+                        let (Some(start), Some(end)) = (window_start, latest) else { continue; };
+                        let (expected, unrecovered_loss) = end.since(&start);
+                        if expected < MIN_WINDOW_PACKETS {
+                            continue;
+                        }
+                        // 重传补回的包不计入累计丢包，因此同时参考 NACK 数量
+                        let nack_loss = (nacked.len() as f64 / expected as f64).min(1.0);
+                        let window = FeedbackWindow {
+                            loss: nack_loss.max(unrecovered_loss),
+                            unrecovered_loss,
+                            keyframe_requested,
+                        };
+                        nacked.clear();
+                        keyframe_requested = false;
+                        window_start = Some(end);
 
-                        frames_in_window += 1;
-                        bytes_in_window += frame_len;
-
-                        let elapsed = last_stats_at.elapsed();
-                        if elapsed >= Duration::from_secs(1) {
-                            let fps = frames_in_window as f64 / elapsed.as_secs_f64();
-                            let bitrate_kbps = ((bytes_in_window as f64 * 8.0) / elapsed.as_secs_f64() / 1000.0) as u32;
-                            frames_in_window = 0;
-                            bytes_in_window = 0;
-                            last_stats_at = Instant::now();
-
-                            if let Some(dc) = control_dc.lock().await.as_ref() {
-                                let d = active_display.lock().await.clone();
-                                let stats_msg = json!({
-                                    "t": "host_stats",
-                                    "fps": (fps * 10.0).round() / 10.0,
-                                    "bitrateKbps": bitrate_kbps,
-                                    "encoder": encoder_name,
-                                    "width": d.width,
-                                    "height": d.height,
-                                    "displayId": d.id,
-                                    "audioActive": audio_enabled.load(Ordering::Relaxed),
-                                });
-                                if let Err(e) = dc.send_text(stats_msg.to_string()).await {
-                                    error!("发送 host_stats 失败: {e}");
-                                }
+                        if sess.switching.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        let (changed, level) = {
+                            let mut rate = sess.rate.lock().await;
+                            (rate.on_window(Instant::now(), window), rate.level())
+                        };
+                        if changed {
+                            info!(
+                                "[RTC {}] 丢包率 {:.1}%，自动切换到码率档位 {level}",
+                                sess.session_id,
+                                window.loss * 100.0
+                            );
+                            if !sess.switch_capture_seamlessly().await {
+                                sess.start_or_restart_capture().await;
                             }
                         }
                     }
@@ -872,8 +1138,8 @@ impl RtcSession {
         self.privacy.disable_and_restore();
         self.aspect_manager.lock().await.restore();
         let _ = self.stop_tx.send(true);
-        if let Some(cap_stop) = self.capture_stop_tx.lock().await.take() {
-            let _ = cap_stop.send(true);
+        if let Some(capture) = self.capture.lock().await.take() {
+            let _ = capture.stop_tx.send(true);
         }
         let _ = self.peer_connection.close().await;
     }
@@ -885,6 +1151,15 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+
+    #[test]
+    fn test_loss_report_uses_cumulative_counts_across_window() {
+        let start = LossReport::new(10, 1000);
+        assert_eq!(LossReport::new(40, 2000).since(&start), (1000, 0.03));
+        // 重传补回后累计丢包减少（含 24 位负数）不应算作丢包
+        assert_eq!(LossReport::new(0xFF_FFFE, 1100).since(&start), (100, 0.0));
+        assert_eq!(LossReport::new(10, 1000).since(&start), (0, 0.0));
+    }
 
     #[tokio::test]
     async fn test_real_webrtc_offer_answer_connects_first_try_without_tun_leak() {

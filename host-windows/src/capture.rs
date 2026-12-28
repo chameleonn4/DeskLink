@@ -12,6 +12,8 @@ pub struct StreamSettings {
     pub bitrate_kbps: u32,
     pub quality_preset: String, // "sharp_text" | "balanced" | "low_bandwidth"
     pub draw_mouse: bool,
+    /// 弱网降档时收紧 VBV，避免关键帧瞬时突发塞满窄链路
+    pub limit_bursts: bool,
 }
 
 impl Default for StreamSettings {
@@ -22,7 +24,17 @@ impl Default for StreamSettings {
             bitrate_kbps: 24000,
             quality_preset: "ultra_2k_120".to_string(),
             draw_mouse: true,
+            limit_bursts: false,
         }
+    }
+}
+
+/// 编码器 VBV 缓冲（kbit），决定单个关键帧的最大体积
+fn vbv_kbits(maxrate_kbps: u32, limit_bursts: bool) -> u32 {
+    if limit_bursts {
+        (maxrate_kbps / 15).clamp(200, 1200)
+    } else {
+        (maxrate_kbps / 8).clamp(800, 2500)
     }
 }
 
@@ -31,7 +43,7 @@ pub struct EncodedFrame {
     pub data: Bytes,
     #[allow(dead_code)]
     pub is_keyframe: bool,
-    pub encoder_name: String,
+    pub encoder_name: &'static str,
 }
 
 /// FLV/AVC 零等待精确帧提取器：
@@ -329,9 +341,11 @@ fn find_start_codes(data: &[u8]) -> Vec<usize> {
 /// 启动桌面抓屏与低延迟 H.264 硬件编码协程
 /// 优先使用 DXGI Desktop Duplication (ddagrab) + NVIDIA NVENC (h264_nvenc)
 /// 若环境不支持自动回退到 gdigrab + libx264 ultrafast
+/// `only_encoder` 指定时只尝试该编码器（用于无缝切换：新管线启动失败时保留旧管线，而不是回退软编）
 pub fn spawn_capture_pipeline(
     ffmpeg_path: String,
     settings: StreamSettings,
+    only_encoder: Option<&'static str>,
     frame_tx: mpsc::Sender<EncodedFrame>,
     mut stop_rx: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
@@ -345,6 +359,9 @@ pub fn spawn_capture_pipeline(
         for (encoder_name, args) in backends {
             if *stop_rx.borrow() {
                 break;
+            }
+            if only_encoder.is_some_and(|only| only != encoder_name) {
+                continue;
             }
             info!(
                 "启动采集编码管线 [{encoder_name}] display={} fps={} bitrate={}kbps",
@@ -421,7 +438,7 @@ pub fn spawn_capture_pipeline(
                                     let frame = EncodedFrame {
                                         data,
                                         is_keyframe,
-                                        encoder_name: encoder_name.to_string(),
+                                        encoder_name,
                                     };
                                     match frame_tx.try_send(frame) {
                                         Ok(()) => {}
@@ -458,7 +475,7 @@ pub fn spawn_capture_pipeline(
 fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
     let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
     let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
-    let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
+    let bufsize_kbps = vbv_kbits(maxrate_kbps, s.limit_bursts);
     let gop = s.fps.clamp(30, 120).to_string();
     let draw_mouse = if s.draw_mouse { 1 } else { 0 };
     let filter = format!(
@@ -535,7 +552,7 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
 fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
     let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
     let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
-    let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
+    let bufsize_kbps = vbv_kbits(maxrate_kbps, s.limit_bursts);
     let gop = s.fps.clamp(30, 120).to_string();
     let draw_mouse = if s.draw_mouse { 1 } else { 0 };
     let filter = format!(
