@@ -2561,13 +2561,16 @@ class _HomePageState extends State<HomePage> {
                                 size: TactileButtonSize.regular,
                                 expand: true,
                                 borderRadius: innerRadius,
-                                label: Platform.isWindows &&
-                                        (useDelta || rel.hasWindowsSetup)
-                                    ? (useDelta
-                                        ? '一键增量更新 (${delta.formattedDownloadSize})'
-                                        : '一键下载并覆盖更新')
-                                    : '前往 GitHub 查看更新',
-                                onPressed: phase == UpdatePhase.installing
+                                label: _updateService.analyzingDelta
+                                    ? '正在比对本地差异...'
+                                    : (Platform.isWindows &&
+                                            (useDelta || rel.hasWindowsSetup)
+                                        ? (useDelta
+                                            ? '一键增量更新 (${delta.formattedDownloadSize})'
+                                            : '一键下载并覆盖更新')
+                                        : '前往 GitHub 查看更新'),
+                                onPressed: (phase == UpdatePhase.installing ||
+                                        _updateService.analyzingDelta)
                                     ? null
                                     : () {
                                         if (Platform.isWindows &&

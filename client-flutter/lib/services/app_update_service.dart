@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.6';
+const String kAppVersion = '1.2.7';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
 
 /// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
@@ -354,6 +354,8 @@ class AppUpdateService extends ChangeNotifier {
   bool _analyzingDelta = false;
   bool get analyzingDelta => _analyzingDelta;
 
+  Future<void>? _deltaAnalysisFuture;
+
   double _downloadProgress = 0;
   double get downloadProgress => _downloadProgress;
 
@@ -525,6 +527,7 @@ class AppUpdateService extends ChangeNotifier {
 
       _latestRelease = info;
       _deltaPlan = null;
+      _deltaAnalysisFuture = null;
       if (compareSemver(info.version, kAppVersion) > 0) {
         _dismissedBanner = false;
         _phase = UpdatePhase.available;
@@ -532,7 +535,7 @@ class AppUpdateService extends ChangeNotifier {
         _safeNotify();
         // 异步拉取 delta-manifest.json 并比对本地文件差异，算出最小增量包大小
         if (Platform.isWindows && info.hasDeltaManifest) {
-          unawaited(_prepareDeltaPlan(info));
+          _deltaAnalysisFuture = _prepareDeltaPlan(info);
         }
       } else {
         _phase = UpdatePhase.upToDate;
@@ -601,8 +604,20 @@ class AppUpdateService extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// 智能入口：优先走文件级 SHA-256 增量更新（仅下变更模块，通常 2~6 MB），否则自动回退完整 Setup.exe 静默升级
+  /// 智能入口：先确保本地 SHA-256 差异比对完成，绝不因竞态误下 47MB 完整包；
+  /// 优先走文件级增量更新（仅下变更模块，通常 2~7 MB），仅在确实无增量清单或差异过大时才回退完整 Setup.exe
   Future<void> startRecommendedWindowsUpdate() async {
+    final pending = _deltaAnalysisFuture;
+    if (pending != null) {
+      await pending;
+    } else if (Platform.isWindows &&
+        _deltaPlan == null &&
+        _latestRelease != null &&
+        _latestRelease!.hasDeltaManifest) {
+      _deltaAnalysisFuture = _prepareDeltaPlan(_latestRelease!);
+      await _deltaAnalysisFuture;
+    }
+
     if (canUseDeltaUpdate) {
       await downloadAndInstallDeltaUpdate();
     } else {
