@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:desklink_client/main.dart';
 import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
+import 'package:desklink_client/services/decode_guard.dart';
 import 'package:desklink_client/services/account_discovery_service.dart';
 import 'package:desklink_client/services/app_update_service.dart';
 import 'package:desklink_client/services/device_identity_service.dart';
@@ -777,6 +778,65 @@ void main() {
         await root.delete(recursive: true);
       }
     }
+  });
+
+  test('工具栏状态文字区分发送与解码帧率，并标明编码方式', () {
+    HostTelemetry host(String encoder) => HostTelemetry.fromJson(
+        {'fps': 59.8, 'bitrateKbps': 8200, 'encoder': encoder});
+    expect(
+      host('libx264_ddagrab').statusText(
+          decode: (fps: 41, msPerFrame: 12.34), rttMs: 6),
+      '发送 60 FPS（CPU 编码） · 解码 41 FPS（12.3ms） · 画面流量 8.2 Mbps · 延迟 6ms',
+    );
+    expect(host('h264_nvenc_zerocopy').encoderLabel, 'N 卡编码');
+    expect(host('h264_qsv').encoderLabel, 'Intel 编码');
+    expect(host('h264_amf').encoderLabel, 'AMD 编码');
+    // 未知编码器与尚无统计时不显示多余内容
+    expect(host('other').statusText(), '发送 60 FPS · 画面流量 8.2 Mbps');
+  });
+
+  test('本机解码速度按累计计数计算，重新连接后重新起算', () {
+    final meter = DecodeMeter();
+    expect(meter.sample(100, 1.0, const Duration(seconds: 1)), isNull);
+    final s = meter.sample(300, 1.5, const Duration(seconds: 3))!;
+    expect(s.fps, 100);
+    expect(s.msPerFrame, closeTo(2.5, 0.001));
+    expect(meter.sample(10, 0.1, const Duration(seconds: 5)), isNull);
+    expect(meter.sample(130, 0.4, const Duration(seconds: 7))!.fps, 60);
+    meter.reset();
+    expect(meter.sample(500, 2, const Duration(seconds: 9)), isNull);
+  });
+
+  test('解码持续跟不上时逐级降帧率与码率，重新选择画质后恢复', () {
+    final guard = DecodeGuard();
+    const preset = QualityPreset.ultra2k120;
+    bool slow(double ms, double hostFps, [QualityPreset p = preset]) =>
+        guard.onSample((fps: 60, msPerFrame: ms), hostFps, p);
+
+    // 够快、偶发一次过载、无数据都不降级
+    expect(slow(2.2, 120), isFalse);
+    expect(slow(12, 120), isFalse);
+    expect(guard.onSample(null, 120, preset), isFalse);
+    expect(slow(12, 120), isFalse);
+    expect(guard.apply(preset), (fps: 120, bitrateKbps: 24000));
+
+    expect(slow(12, 120), isTrue);
+    expect(guard.apply(preset), (fps: 60, bitrateKbps: 10000));
+    expect(slow(12, 60), isFalse, reason: '60 帧时 12ms 可以跟上');
+    expect(slow(16, 60), isFalse);
+    expect(slow(16, 60), isTrue);
+    expect(guard.apply(preset), (fps: 30, bitrateKbps: 4000));
+    slow(50, 30);
+    expect(slow(50, 30), isFalse, reason: '已是最低级别');
+
+    guard.reset();
+    expect(guard.limitFps, isNull);
+    // 原本就是 60 帧的画质直接降到 30 帧，且不会反而提高码率
+    slow(20, 60, QualityPreset.sharp60);
+    expect(slow(20, 60, QualityPreset.sharp60), isTrue);
+    expect(guard.limitFps, 30);
+    expect(guard.apply(QualityPreset.lowBandwidth),
+        (fps: 30, bitrateKbps: 4000));
   });
 
   testWidgets('收起的控制条小按钮可拖动、可点击，且不拦截其余画面区域', (tester) async {

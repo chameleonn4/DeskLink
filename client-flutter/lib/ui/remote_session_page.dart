@@ -1145,8 +1145,6 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   /// 严格遵循 toolbars.md 最多 3 组原则：遥测组 | 控制组 | 断开按钮
   Widget _buildExpandedToolbar(BuildContext context) {
     final stats = _controller.telemetry;
-    final mbps = (stats.bitrateKbps / 1000.0).toStringAsFixed(1);
-    final rttSuffix = _controller.rttMs != null ? ' · 延迟 ${_controller.rttMs}ms' : '';
     return LiquidGlassSurface(
       variant: LiquidGlassVariant.clearOverMedia,
       reduceTransparency: widget.preferences.reduceTransparency,
@@ -1178,7 +1176,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
                   const SizedBox(width: 6),
                   Text(
                     stats.fps > 0
-                        ? '${stats.fps.toStringAsFixed(0)} FPS · 画面流量 $mbps Mbps$rttSuffix'
+                        ? stats.statusText(
+                            decode: _controller.decodeStats,
+                            rttMs: _controller.rttMs,
+                            limitFps: _controller.decodeLimitFps,
+                          )
                         : _controller.remoteDeviceName,
                     style: const TextStyle(
                       color: CupertinoColors.white,

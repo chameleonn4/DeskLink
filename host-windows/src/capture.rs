@@ -342,10 +342,11 @@ fn find_start_codes(data: &[u8]) -> Vec<usize> {
 }
 
 /// 编码后端，按优先级排列。无独显的机器由核显 (Intel QSV / AMD AMF) 硬编，最后才用 CPU 软编
-const BACKENDS: [(&str, ArgsBuilder); 6] = [
+const BACKENDS: [(&str, ArgsBuilder); 7] = [
     ("h264_nvenc_zerocopy", build_nvenc_zerocopy_args),
     ("h264_nvenc_fallback", build_nvenc_download_args),
     ("h264_qsv", build_qsv_args),
+    ("h264_qsv_cabac", build_qsv_cabac_args),
     ("h264_amf", build_amf_args),
     ("libx264_ddagrab", build_x264_ddagrab_args),
     ("libx264_fallback", build_x264_gdigrab_args),
@@ -650,6 +651,8 @@ fn nvenc_codec(qmin: &'static str) -> Vec<&'static str> {
         "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0",
         "-rc-lookahead", "0", "-no-scenecut", "1", "-spatial-aq", "0", "-temporal-aq", "0", "-rc",
         "vbr", "-qmin", qmin, "-forced-idr", "1", "-profile:v", "main", "-level", "auto",
+        // 控制端用 CPU 解码，CAVLC 比 CABAC 省约 1/3 解码耗时，画质几乎不变
+        "-coder", "cavlc",
     ]
 }
 
@@ -677,14 +680,24 @@ fn build_nvenc_download_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<Strin
     assemble(input, &nvenc_codec(qmin_for(s)), rate, &["-fpsmax"])
 }
 
-/// Intel 核显 / 独显
+/// Intel 核显 / 独显，CAVLC 以减轻控制端解码负担
 fn build_qsv_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
+    qsv_args(s, t, &["-cavlc", "1"])
+}
+
+/// 个别 Intel 型号不接受 CAVLC 时，仍优先使用硬件编码
+fn build_qsv_cabac_args(s: &StreamSettings, t: &CaptureTarget) -> Vec<String> {
+    qsv_args(s, t, &[])
+}
+
+fn qsv_args(s: &StreamSettings, t: &CaptureTarget, extra: &[&'static str]) -> Vec<String> {
     let rate = hardware_rate(s);
     let input = ddagrab_input(s, t, rate.fps, TO_NV12);
-    let codec = [
+    let mut codec = vec![
         "-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
         "-forced_idr", "1", "-profile:v", "main",
     ];
+    codec.extend_from_slice(extra);
     assemble(input, &codec, rate, &["-fpsmax"])
 }
 
@@ -794,8 +807,8 @@ mod tests {
 
     #[test]
     fn test_backend_order_starts_with_last_good_and_covers_all() {
-        assert_eq!(backend_order(0), vec![0, 1, 2, 3, 4, 5]);
-        assert_eq!(backend_order(3), vec![3, 0, 1, 2, 4, 5]);
+        assert_eq!(backend_order(0), vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(backend_order(3), vec![3, 0, 1, 2, 4, 5, 6]);
     }
 
     #[test]

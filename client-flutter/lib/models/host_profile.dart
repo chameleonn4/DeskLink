@@ -211,6 +211,28 @@ class HostTelemetry {
   final int displayId;
   final bool audioActive;
 
+  /// 被控端编码方式的简短说明；未知时为空
+  String get encoderLabel {
+    if (encoder.startsWith('h264_nvenc')) return 'N 卡编码';
+    if (encoder.startsWith('h264_qsv')) return 'Intel 编码';
+    if (encoder.startsWith('h264_amf')) return 'AMD 编码';
+    if (encoder.startsWith('libx264')) return 'CPU 编码';
+    return '';
+  }
+
+  /// 工具栏状态文字。发送帧率来自被控端，解码帧率与耗时由本机统计，对比可看出卡在哪一端
+  String statusText({DecodeStats? decode, int? rttMs, int? limitFps}) {
+    final label = encoderLabel;
+    return [
+      '发送 ${fps.toStringAsFixed(0)} FPS${label.isEmpty ? '' : '（$label）'}',
+      if (decode != null)
+        '解码 ${decode.fps} FPS（${decode.msPerFrame.toStringAsFixed(1)}ms）',
+      '画面流量 ${(bitrateKbps / 1000.0).toStringAsFixed(1)} Mbps',
+      if (rttMs != null) '延迟 ${rttMs}ms',
+      if (limitFps != null) '已自动限 $limitFps 帧',
+    ].join(' · ');
+  }
+
   factory HostTelemetry.fromJson(Map<String, dynamic> map) {
     return HostTelemetry(
       fps: (map['fps'] as num?)?.toDouble() ?? 0,
@@ -222,6 +244,36 @@ class HostTelemetry {
       audioActive: map['audioActive'] as bool? ?? true,
     );
   }
+}
+
+/// 本机解码速度。每帧耗时接近帧间隔（120 帧为 8.3ms）说明本机解码跟不上；不含画到屏幕的开销
+typedef DecodeStats = ({int fps, double msPerFrame});
+
+/// 由 WebRTC 累计计数计算一段时间内的解码速度
+class DecodeMeter {
+  num? _frames;
+  num _seconds = 0;
+  Duration _at = Duration.zero;
+
+  /// 传入累计解码帧数、累计解码秒数与单调时间；首次采样、无新帧或计数重置（重新连接）时返回空
+  DecodeStats? sample(num frames, num decodeSeconds, Duration now) {
+    final previous = _frames;
+    final spent = decodeSeconds - _seconds;
+    final elapsed = now - _at;
+    _frames = frames;
+    _seconds = decodeSeconds;
+    _at = now;
+    if (previous == null || frames <= previous || elapsed <= Duration.zero) {
+      return null;
+    }
+    final count = frames - previous;
+    return (
+      fps: (count * 1000000 / elapsed.inMicroseconds).round(),
+      msPerFrame: spent * 1000 / count,
+    );
+  }
+
+  void reset() => _frames = null;
 }
 
 class RemoteFsEntry {

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/host_profile.dart';
+import 'decode_guard.dart';
 
 enum SessionPhase {
   idle,
@@ -75,6 +76,15 @@ class RemoteSessionController extends ChangeNotifier {
 
   int? _jitterBufferMs;
   int? get jitterBufferMs => _jitterBufferMs;
+
+  DecodeStats? _decodeStats;
+  DecodeStats? get decodeStats => _decodeStats;
+  final DecodeMeter _decodeMeter = DecodeMeter();
+  final DecodeGuard _decodeGuard = DecodeGuard();
+
+  /// 因本机解码跟不上而自动限制的帧率；未限制时为空
+  int? get decodeLimitFps => _decodeGuard.limitFps;
+  final Stopwatch _statsClock = Stopwatch()..start();
 
   String _lastIceState = '';
   bool _manualDisconnecting = false;
@@ -205,6 +215,8 @@ class RemoteSessionController extends ChangeNotifier {
     _disconnectDetail = null;
     _rttMs = null;
     _jitterBufferMs = null;
+    _decodeStats = null;
+    _decodeMeter.reset();
     _lastIceState = '';
     await _cleanupConnectionOnly();
     _qualityPreset = profile.qualityPreset;
@@ -260,8 +272,9 @@ class RemoteSessionController extends ChangeNotifier {
           'clientPlatform': _clientPlatformName(),
           'preferences': {
             'preferredCodec': 'h264',
-            'targetFps': _qualityPreset.fps,
-            'targetBitrateKbps': _qualityPreset.bitrateKbps,
+            'targetFps': _decodeGuard.apply(_qualityPreset).fps,
+            'targetBitrateKbps':
+                _decodeGuard.apply(_qualityPreset).bitrateKbps,
             'qualityPreset': _qualityPreset.id,
             'displayId': _activeDisplayId,
             'drawMouse': _preferRemoteDrawnCursor,
@@ -346,8 +359,8 @@ class RemoteSessionController extends ChangeNotifier {
       'proof': proof,
       'preferences': {
         'preferredCodec': 'h264',
-        'targetFps': _qualityPreset.fps,
-        'targetBitrateKbps': _qualityPreset.bitrateKbps,
+        'targetFps': _decodeGuard.apply(_qualityPreset).fps,
+        'targetBitrateKbps': _decodeGuard.apply(_qualityPreset).bitrateKbps,
         'qualityPreset': _qualityPreset.id,
         'displayId': _activeDisplayId,
         'drawMouse': _preferRemoteDrawnCursor,
@@ -1030,25 +1043,23 @@ class RemoteSessionController extends ChangeNotifier {
 
   void switchDisplay(int displayId) {
     _activeDisplayId = displayId;
-    _sendOnControl({
-      't': 'stream_config',
-      'displayId': displayId,
-      'targetFps': _qualityPreset.fps,
-      'targetBitrateKbps': _qualityPreset.bitrateKbps,
-      'qualityPreset': _qualityPreset.id,
-      'drawMouse': _preferRemoteDrawnCursor,
-    });
-    _safeNotify();
+    _sendStreamConfig();
   }
 
   void switchQuality(QualityPreset preset) {
     _qualityPreset = preset;
+    _decodeGuard.reset();
+    _sendStreamConfig();
+  }
+
+  void _sendStreamConfig() {
+    final target = _decodeGuard.apply(_qualityPreset);
     _sendOnControl({
       't': 'stream_config',
       'displayId': _activeDisplayId,
-      'targetFps': preset.fps,
-      'targetBitrateKbps': preset.bitrateKbps,
-      'qualityPreset': preset.id,
+      'targetFps': target.fps,
+      'targetBitrateKbps': target.bitrateKbps,
+      'qualityPreset': _qualityPreset.id,
       'drawMouse': _preferRemoteDrawnCursor,
     });
     _safeNotify();
@@ -1129,6 +1140,7 @@ class RemoteSessionController extends ChangeNotifier {
         final reports = await pc.getStats();
         int? nextRtt;
         int? nextJitter;
+        DecodeStats? nextDecode;
         for (final r in reports) {
           if (r.type == 'candidate-pair') {
             final vals = r.values;
@@ -1147,10 +1159,24 @@ class RemoteSessionController extends ChangeNotifier {
               if (delay is num && emitted is num && emitted > 0) {
                 nextJitter = ((delay / emitted) * 1000).round();
               }
+              final decoded = vals['framesDecoded'];
+              final decodeTime = vals['totalDecodeTime'];
+              if (decoded is num && decodeTime is num) {
+                nextDecode = _decodeMeter.sample(
+                    decoded, decodeTime, _statsClock.elapsed);
+              }
             }
           }
         }
-        if (nextRtt != _rttMs || nextJitter != _jitterBufferMs) {
+        if (nextRtt != _rttMs ||
+            nextJitter != _jitterBufferMs ||
+            nextDecode != _decodeStats) {
+          _decodeStats = nextDecode;
+          if (_decodeGuard.onSample(
+              nextDecode, _telemetry.fps, _qualityPreset)) {
+            _sendStreamConfig();
+            _showToast('本机解码跟不上，已自动降到 $decodeLimitFps 帧');
+          }
           _rttMs = nextRtt;
           _jitterBufferMs = nextJitter;
           _safeNotify();
