@@ -462,9 +462,14 @@ class AccountDiscoveryService extends ChangeNotifier {
   /// 根据发现到的同账号设备，智能生成免密连接用的 HostProfile（局域网/异地组网直连优先，云端兜底）
   HostProfile buildConnectProfile(
     AccountDevice device, {
-    QualityPreset quality = QualityPreset.ultra2k120,
+    QualityPreset? quality,
   }) {
     final s = _session;
+    // 跨 Wi-Fi（Tailscale / EasyTier）默认使用 2K 60Hz 低延迟档位防无线拥塞，局域网默认 2K 120Hz，连接后均可随时一键切换
+    final resolvedQuality = quality ??
+        ((!device.fromLan && device.fromMesh)
+            ? QualityPreset.sharp60
+            : QualityPreset.ultra2k120);
     // 1. 局域网或 Tailscale / EasyTier 异地组网已发现，走最低延迟 P2P 直连 + 同账号派生密钥免密鉴权
     if ((device.fromLan || device.fromMesh) && device.directWsUrl.isNotEmpty) {
       return HostProfile(
@@ -475,7 +480,7 @@ class AccountDiscoveryService extends ChangeNotifier {
         targetDeviceId: device.deviceId,
         accessCode: '',
         accountSecretHash: s?.accountSecretHash,
-        qualityPreset: quality,
+        qualityPreset: resolvedQuality,
       );
     }
     // 2. 云端账号在线，走账号 Token 免密一键 P2P/TURN 建连
@@ -488,7 +493,7 @@ class AccountDiscoveryService extends ChangeNotifier {
       accessCode: '',
       accountToken: s?.token,
       accountSecretHash: s?.accountSecretHash,
-      qualityPreset: quality,
+      qualityPreset: resolvedQuality,
     );
   }
 

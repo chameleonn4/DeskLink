@@ -198,8 +198,8 @@ class _TactileButtonState extends State<TactileButton> {
             curve: Curves.easeOutCubic,
             transform: Matrix4.translationValues(0, translateY, 0),
             width: widget.expand ? double.infinity : null,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(_radius),
+            decoration: AppleTokens.superellipseDecoration(
+              radius: _radius,
               gradient: palette.hasSurface
                   ? LinearGradient(
                       begin: Alignment.topCenter,
@@ -207,10 +207,10 @@ class _TactileButtonState extends State<TactileButton> {
                       colors: [effectiveTop, effectiveBottom],
                     )
                   : null,
-              border: palette.border != null
-                  ? Border.all(color: palette.border!, width: 1.0)
-                  : null,
-              boxShadow: palette.shadows,
+              side: palette.border != null
+                  ? BorderSide(color: palette.border!, width: 1.0)
+                  : BorderSide.none,
+              shadows: palette.shadows,
             ),
             child: CustomPaint(
               foregroundPainter: palette.hasRim
@@ -674,7 +674,7 @@ class _TactilePalette {
   final List<BoxShadow> shadows;
 }
 
-/// 精确沿着内圆角绘制顶部内高光（按下转为内暗影）与底部厚度暗线（按下转为反光亮边）
+/// 精确沿着连续超椭圆内圆角绘制顶部内高光（按下转为内暗影）与底部厚度暗线（按下转为反光亮边）
 class _TactileInnerRimPainter extends CustomPainter {
   const _TactileInnerRimPainter({
     required this.radius,
@@ -691,7 +691,7 @@ class _TactileInnerRimPainter extends CustomPainter {
     if (size.width <= 4 || size.height <= 4) return;
     final innerR = (radius - 1.0).clamp(1.0, 999.0);
     final rect = Rect.fromLTWH(1.0, 1.0, size.width - 2.0, size.height - 2.0);
-    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(innerR));
+    final rse = RSuperellipse.fromRectAndRadius(rect, Radius.circular(innerR));
 
     // 上半边高光 / 按压内阴影
     canvas.save();
@@ -700,7 +700,7 @@ class _TactileInnerRimPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
       ..color = topRimColor;
-    canvas.drawRRect(rrect, topPaint);
+    canvas.drawRSuperellipse(rse, topPaint);
     canvas.restore();
 
     // 下半边厚度暗线 / 按压底部反光亮边
@@ -712,7 +712,7 @@ class _TactileInnerRimPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
       ..color = bottomRimColor;
-    canvas.drawRRect(rrect, bottomPaint);
+    canvas.drawRSuperellipse(rse, bottomPaint);
     canvas.restore();
   }
 
@@ -818,9 +818,9 @@ class _TactilePopupMenuState<T> extends State<TactilePopupMenu<T>> {
               top: top,
               width: menuW,
               child: LiquidGlassSurface(
-                variant: LiquidGlassVariant.regular,
+                variant: LiquidGlassVariant.modal,
                 reduceTransparency: widget.reduceTransparency,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppleTokens.radiusPopup),
                 padding: const EdgeInsets.all(6),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 320),
@@ -833,6 +833,10 @@ class _TactilePopupMenuState<T> extends State<TactilePopupMenu<T>> {
                           _PopupMenuItemRow<T>(
                             option: opt,
                             selected: opt.value == widget.value,
+                            borderRadius: AppleTokens.concentricRadius(
+                              AppleTokens.radiusPopup,
+                              6,
+                            ),
                             onTap: () {
                               _closeMenu();
                               widget.onChanged(opt.value);
@@ -877,11 +881,13 @@ class _PopupMenuItemRow<T> extends StatelessWidget {
   const _PopupMenuItemRow({
     required this.option,
     required this.selected,
+    required this.borderRadius,
     required this.onTap,
   });
 
   final TactileMenuOption<T> option;
   final bool selected;
+  final double borderRadius;
   final VoidCallback onTap;
 
   @override
@@ -892,7 +898,7 @@ class _PopupMenuItemRow<T> extends StatelessWidget {
           : TactileButtonVariant.ghost,
       size: TactileButtonSize.compact,
       expand: true,
-      borderRadius: 9,
+      borderRadius: borderRadius,
       onPressed: onTap,
       child: Row(
         children: [

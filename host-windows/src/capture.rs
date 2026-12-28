@@ -212,6 +212,8 @@ pub fn spawn_capture_pipeline(
             let mut read_buf = vec![0u8; 64 * 1024];
             let mut out_frames = Vec::with_capacity(8);
             let mut produced_any = false;
+            // 若因网络拥塞触发丢帧，跳过后续损坏的 P 帧直到下一个 IDR 关键帧，彻底消除 H.264 拖影花屏
+            let mut awaiting_keyframe = false;
 
             loop {
                 tokio::select! {
@@ -232,15 +234,26 @@ pub fn spawn_capture_pipeline(
                                 splitter.push(&read_buf[..n], &mut out_frames);
                                 for (data, is_keyframe) in out_frames.drain(..) {
                                     produced_any = true;
+                                    if awaiting_keyframe {
+                                        if !is_keyframe {
+                                            continue;
+                                        }
+                                        awaiting_keyframe = false;
+                                    }
                                     let frame = EncodedFrame {
                                         data,
                                         is_keyframe,
                                         encoder_name: encoder_name.to_string(),
                                     };
-                                    // 若通道已满则丢弃最旧等待，避免积累延迟
-                                    if frame_tx.try_send(frame).is_err() && frame_tx.is_closed() {
-                                        let _ = child.kill().await;
-                                        return;
+                                    match frame_tx.try_send(frame) {
+                                        Ok(()) => {}
+                                        Err(mpsc::error::TrySendError::Full(_)) => {
+                                            awaiting_keyframe = true;
+                                        }
+                                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                                            let _ = child.kill().await;
+                                            return;
+                                        }
                                     }
                                 }
                             }
@@ -263,27 +276,32 @@ pub fn spawn_capture_pipeline(
     })
 }
 
-/// 纯 GPU D3D11 显存零拷贝管线（实测 RTX 5070 Ti 稳定 2560x1440 @ 120fps High Level 5.2 yuv420p）
+/// 纯 GPU D3D11 显存零拷贝极低延迟管线（无 avio 缓冲、0 帧前瞻、紧凑 VBV + 动态 VBR 防跨网拥塞）
 fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
-    let bitrate = format!("{}k", s.bitrate_kbps);
-    let bufsize = format!("{}k", (s.bitrate_kbps / 3).max(2000));
-    let gop = (s.fps * 2).to_string();
+    let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
+    let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
+    let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
+    let gop = s.fps.clamp(30, 120).to_string();
     let filter = format!(
         "ddagrab=output_idx={}:framerate={}:draw_mouse=1",
         s.display_id, s.fps
     );
 
-    let preset = match s.quality_preset.as_str() {
-        "sharp_60" | "sharp_text" => "p4",
-        "ultra_2k_120" => "p1",
-        "low_bandwidth" => "p1",
-        _ => "p2",
+    let (preset, cq) = match s.quality_preset.as_str() {
+        "sharp_60" | "sharp_text" => ("p3", "20"),
+        "ultra_2k_120" => ("p1", "21"),
+        "low_bandwidth" => ("p1", "26"),
+        _ => ("p2", "22"),
     };
 
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "warning".into(),
+        "-fflags".into(),
+        "+nobuffer".into(),
+        "-flags".into(),
+        "+low_delay".into(),
         "-filter_complex".into(),
         filter,
         "-c:v".into(),
@@ -294,14 +312,26 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
         "ull".into(),
         "-zerolatency".into(),
         "1".into(),
+        "-delay".into(),
+        "0".into(),
+        "-rc-lookahead".into(),
+        "0".into(),
+        "-no-scenecut".into(),
+        "1".into(),
+        "-spatial-aq".into(),
+        "0".into(),
+        "-temporal-aq".into(),
+        "0".into(),
         "-rc".into(),
-        "cbr".into(),
+        "vbr".into(),
+        "-cq".into(),
+        cq.into(),
         "-b:v".into(),
-        bitrate.clone(),
+        format!("{target_kbps}k"),
         "-maxrate".into(),
-        bitrate,
+        format!("{maxrate_kbps}k"),
         "-bufsize".into(),
-        bufsize,
+        format!("{bufsize_kbps}k"),
         "-g".into(),
         gop,
         "-bf".into(),
@@ -309,9 +339,11 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
         "-forced-idr".into(),
         "1".into(),
         "-profile:v".into(),
-        "high".into(),
+        "main".into(),
         "-level".into(),
         "5.2".into(),
+        "-flush_packets".into(),
+        "1".into(),
         "-f".into(),
         "h264".into(),
         "pipe:1".into(),
@@ -320,9 +352,10 @@ fn build_nvenc_zerocopy_args(s: &StreamSettings) -> Vec<String> {
 
 /// 兼容回退管线（若多显卡/虚拟屏 D3D11 直通不兼容时经内存 NV12 送入 NVENC）
 fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
-    let bitrate = format!("{}k", s.bitrate_kbps);
-    let bufsize = format!("{}k", (s.bitrate_kbps / 3).max(2000));
-    let gop = (s.fps * 2).to_string();
+    let maxrate_kbps = s.bitrate_kbps.clamp(2000, 24000);
+    let target_kbps = (maxrate_kbps * 3 / 4).max(1500);
+    let bufsize_kbps = (maxrate_kbps / 8).clamp(800, 2500);
+    let gop = s.fps.clamp(30, 120).to_string();
     let filter = format!(
         "ddagrab=output_idx={}:framerate={}:draw_mouse=1,hwdownload,format=bgra,format=nv12",
         s.display_id, s.fps
@@ -332,6 +365,10 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
         "-hide_banner".into(),
         "-loglevel".into(),
         "warning".into(),
+        "-fflags".into(),
+        "+nobuffer".into(),
+        "-flags".into(),
+        "+low_delay".into(),
         "-filter_complex".into(),
         filter,
         "-c:v".into(),
@@ -342,14 +379,22 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
         "ull".into(),
         "-zerolatency".into(),
         "1".into(),
+        "-delay".into(),
+        "0".into(),
+        "-rc-lookahead".into(),
+        "0".into(),
+        "-no-scenecut".into(),
+        "1".into(),
         "-rc".into(),
-        "cbr".into(),
+        "vbr".into(),
+        "-cq".into(),
+        "22".into(),
         "-b:v".into(),
-        bitrate.clone(),
+        format!("{target_kbps}k"),
         "-maxrate".into(),
-        bitrate,
+        format!("{maxrate_kbps}k"),
         "-bufsize".into(),
-        bufsize,
+        format!("{bufsize_kbps}k"),
         "-g".into(),
         gop,
         "-bf".into(),
@@ -357,9 +402,11 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
         "-forced-idr".into(),
         "1".into(),
         "-profile:v".into(),
-        "high".into(),
+        "main".into(),
         "-level".into(),
         "5.2".into(),
+        "-flush_packets".into(),
+        "1".into(),
         "-f".into(),
         "h264".into(),
         "pipe:1".into(),
@@ -368,12 +415,16 @@ fn build_nvenc_download_args(s: &StreamSettings) -> Vec<String> {
 
 fn build_x264_args(s: &StreamSettings) -> Vec<String> {
     let bitrate = format!("{}k", s.bitrate_kbps.min(6000));
-    let bufsize = format!("{}k", (s.bitrate_kbps.min(6000) / 2).max(1000));
-    let gop = (s.fps * 2).to_string();
+    let bufsize = format!("{}k", (s.bitrate_kbps.min(6000) / 4).max(800));
+    let gop = s.fps.clamp(30, 120).to_string();
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "warning".into(),
+        "-fflags".into(),
+        "+nobuffer".into(),
+        "-flags".into(),
+        "+low_delay".into(),
         "-f".into(),
         "gdigrab".into(),
         "-framerate".into(),
@@ -402,6 +453,8 @@ fn build_x264_args(s: &StreamSettings) -> Vec<String> {
         "0".into(),
         "-x264-params".into(),
         "repeat-headers=1".into(),
+        "-flush_packets".into(),
+        "1".into(),
         "-f".into(),
         "h264".into(),
         "pipe:1".into(),

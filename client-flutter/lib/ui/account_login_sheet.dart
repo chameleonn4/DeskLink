@@ -83,6 +83,9 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
   Widget build(BuildContext context) {
     final isDark = AppleTokens.isDark(context);
     final labelColor = AppleTokens.label(context);
+    const modalPadding = 16.0;
+    final innerRadius =
+        AppleTokens.concentricRadius(AppleTokens.radiusModal, modalPadding);
 
     return SafeArea(
       child: Center(
@@ -90,10 +93,10 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
           constraints: const BoxConstraints(maxWidth: 470),
           margin: const EdgeInsets.all(16),
           child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.regular,
+            variant: LiquidGlassVariant.modal,
             reduceTransparency: widget.reduceTransparency,
-            borderRadius: BorderRadius.circular(AppleTokens.radius22),
-            padding: const EdgeInsets.all(22),
+            borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+            padding: const EdgeInsets.all(modalPadding),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -253,6 +256,7 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
                     variant: TactileButtonVariant.primary,
                     size: TactileButtonSize.large,
                     expand: true,
+                    borderRadius: innerRadius,
                     onPressed: _submitting ? null : _submit,
                     child: _submitting
                         ? const CupertinoActivityIndicator(
@@ -296,21 +300,24 @@ class _AccountLoginSheetState extends State<AccountLoginSheet> {
           ),
         ),
         const SizedBox(height: 6),
-        CupertinoTextField(
-          controller: controller,
-          placeholder: placeholder,
-          obscureText: obscure,
-          style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
-          placeholderStyle:
-              TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          decoration: BoxDecoration(
+        DecoratedBox(
+          decoration: AppleTokens.superellipseDecoration(
+            radius: AppleTokens.concentricRadius(AppleTokens.radiusModal, 16),
             color: isDark ? const Color(0xFF2C2C2E) : CupertinoColors.white,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
+            side: BorderSide(
               color: AppleTokens.separator(context),
               width: 0.6,
             ),
+          ),
+          child: CupertinoTextField(
+            controller: controller,
+            placeholder: placeholder,
+            obscureText: obscure,
+            style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
+            placeholderStyle:
+                TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: null,
           ),
         ),
       ],

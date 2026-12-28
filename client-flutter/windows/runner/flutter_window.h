@@ -14,6 +14,12 @@
 // A window that hosts a Flutter view with native Windows system tray support.
 class FlutterWindow : public Win32Window {
  public:
+  static constexpr const wchar_t kWindowTitle[] = L"DeskLink";
+  static constexpr const wchar_t kSingleInstanceMutexName[] =
+      L"Local\\com.desklink.client.single_instance";
+  static constexpr const wchar_t kActivateInstanceMessageName[] =
+      L"com.desklink.client.activate_instance";
+
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
@@ -26,6 +32,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   void SetupTrayChannel();
+  void SetImeEnabled(bool enabled);
   void InitTrayIcon();
   void RemoveTrayIcon();
   void RestoreFromTray();
@@ -38,8 +45,11 @@ class FlutterWindow : public Win32Window {
 
   NOTIFYICONDATAW tray_data_{};
   bool tray_added_ = false;
+  bool tray_icon_owned_ = false;
   bool minimize_to_tray_ = true;  // 默认最小化至托盘
   bool force_exit_ = false;
+  UINT activate_instance_message_ = 0;
+  UINT taskbar_created_message_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

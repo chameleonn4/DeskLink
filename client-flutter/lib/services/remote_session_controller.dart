@@ -883,6 +883,10 @@ class RemoteSessionController extends ChangeNotifier {
     _sendOnControl({'t': 'key', 'code': domCode, 'down': down});
   }
 
+  void releaseAllKeys() {
+    _sendOnControl({'t': 'release_all_keys'});
+  }
+
   void sendShortcut(List<String> keys) {
     _sendOnControl({'t': 'shortcut', 'keys': keys});
   }

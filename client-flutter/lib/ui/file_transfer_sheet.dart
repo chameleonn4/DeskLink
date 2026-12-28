@@ -54,6 +54,9 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final transfer = ctrl.activeTransfer;
+    const modalPadding = 16.0;
+    final innerRadius =
+        AppleTokens.concentricRadius(AppleTokens.radiusModal, modalPadding);
 
     return SafeArea(
       child: Center(
@@ -61,10 +64,10 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
           constraints: const BoxConstraints(maxWidth: 640, maxHeight: 620),
           margin: const EdgeInsets.all(16),
           child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.regular,
+            variant: LiquidGlassVariant.modal,
             reduceTransparency: widget.reduceTransparency,
-            borderRadius: BorderRadius.circular(AppleTokens.radius22),
-            padding: const EdgeInsets.all(18),
+            borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+            padding: const EdgeInsets.all(modalPadding),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -148,14 +151,14 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                   ],
                 ),
 
-                // 当前传输进度卡片（实心分组卡片）
+                // 当前传输进度卡片（实心分组卡片，同心内缩 28 - 16 = 12）
                 if (transfer != null) ...[
                   const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
+                    decoration: AppleTokens.superellipseDecoration(
+                      radius: innerRadius,
                       color: AppleTokens.bgCell(context),
-                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -194,8 +197,8 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
+                        ClipRSuperellipse(
+                          borderRadius: BorderRadius.circular(999),
                           child: SizedBox(
                             height: 5,
                             child: Stack(
@@ -232,14 +235,16 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
 
                 const SizedBox(height: 12),
 
-                // Content Layer: 实心分组目录与文件列表
+                // Content Layer: 实心分组目录与文件列表（超椭圆裁剪 + 同心 12）
                 Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: AppleTokens.bgCell(context),
-                      borderRadius: BorderRadius.circular(AppleTokens.radius14),
-                    ),
-                    child: ctrl.fsLoading
+                  child: ClipRSuperellipse(
+                    borderRadius: BorderRadius.circular(innerRadius),
+                    child: DecoratedBox(
+                      decoration: AppleTokens.superellipseDecoration(
+                        radius: innerRadius,
+                        color: AppleTokens.bgCell(context),
+                      ),
+                      child: ctrl.fsLoading
                         ? const Center(child: CupertinoActivityIndicator())
                         : ctrl.fsError != null
                             ? Center(
@@ -285,6 +290,7 @@ class _FileTransferSheetState extends State<FileTransferSheet> {
                                       );
                                     },
                                   ),
+                    ),
                   ),
                 ),
               ],

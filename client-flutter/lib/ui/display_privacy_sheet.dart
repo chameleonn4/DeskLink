@@ -73,6 +73,13 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final clientW = (widget.viewportSize.width * dpr).round();
     final clientH = (widget.viewportSize.height * dpr).round();
+    // 三层严格同心递进：外弹窗 32 - 14 = 内卡片 18；内卡片 18 - 10 = 内控件 8
+    const modalPadding = 14.0;
+    const cardPadding = 10.0;
+    final cardRadius =
+        AppleTokens.concentricRadius(AppleTokens.radiusModalDeep, modalPadding);
+    final innerControlRadius =
+        AppleTokens.concentricRadius(cardRadius, cardPadding);
 
     return SafeArea(
       child: Center(
@@ -80,10 +87,10 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
           constraints: const BoxConstraints(maxWidth: 620, maxHeight: 680),
           margin: const EdgeInsets.all(16),
           child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.regular,
+            variant: LiquidGlassVariant.modal,
             reduceTransparency: widget.reduceTransparency,
-            borderRadius: BorderRadius.circular(AppleTokens.radius22),
-            padding: const EdgeInsets.all(20),
+            borderRadius: BorderRadius.circular(AppleTokens.radiusModalDeep),
+            padding: const EdgeInsets.all(modalPadding),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -141,10 +148,10 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
 
                   // 2. 隐私屏保区（默认关闭，退出远控必恢复正常）
                   Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
+                    padding: const EdgeInsets.all(cardPadding),
+                    decoration: AppleTokens.superellipseDecoration(
+                      radius: cardRadius,
                       color: AppleTokens.bgCell(context),
-                      borderRadius: BorderRadius.circular(AppleTokens.radius14),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -251,6 +258,7 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
                               return _PresetThumbnail(
                                 preset: p,
                                 selected: selected,
+                                borderRadius: innerControlRadius,
                                 subtitle: isCustomMissing ? '未上传' : null,
                                 onTap: () {
                                   if (isCustomMissing) {
@@ -272,6 +280,7 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
                           variant: TactileButtonVariant.primary,
                           size: TactileButtonSize.regular,
                           expand: true,
+                          borderRadius: innerControlRadius,
                           onPressed: _uploading ? null : _pickAndUploadWallpaper,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -310,10 +319,10 @@ class _DisplayPrivacySheetState extends State<DisplayPrivacySheet> {
 
                   // 3. 被控端可选开机自启（默认关闭）
                   Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
+                    padding: const EdgeInsets.all(cardPadding),
+                    decoration: AppleTokens.superellipseDecoration(
+                      radius: cardRadius,
                       color: AppleTokens.bgCell(context),
-                      borderRadius: BorderRadius.circular(AppleTokens.radius14),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -395,42 +404,62 @@ class _PresetThumbnail extends StatelessWidget {
   const _PresetThumbnail({
     required this.preset,
     required this.selected,
+    required this.borderRadius,
     required this.onTap,
     this.subtitle,
   });
 
   final PrivacyPresetOption preset;
   final bool selected;
+  final double borderRadius;
   final VoidCallback onTap;
   final String? subtitle;
 
-  BoxDecoration _previewDecoration() {
+  ShapeDecoration _previewDecoration(BuildContext context) {
+    final side = BorderSide(
+      color: selected
+          ? AppleTokens.accentLight
+          : AppleTokens.separator(context),
+      width: selected ? 2.2 : 0.8,
+    );
     switch (preset) {
       case PrivacyPresetOption.aurora:
-        return const BoxDecoration(
-          gradient: LinearGradient(
+        return AppleTokens.superellipseDecoration(
+          radius: borderRadius,
+          side: side,
+          gradient: const LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [Color(0xFF153B6E), Color(0xFF28205A), Color(0xFF0E1320)],
           ),
         );
       case PrivacyPresetOption.midnight:
-        return const BoxDecoration(
-          gradient: LinearGradient(
+        return AppleTokens.superellipseDecoration(
+          radius: borderRadius,
+          side: side,
+          gradient: const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [Color(0xFF1E2430), Color(0xFF0C0F14)],
           ),
         );
       case PrivacyPresetOption.away:
-        return const BoxDecoration(
-          color: Color(0xFF1B1E24),
+        return AppleTokens.superellipseDecoration(
+          radius: borderRadius,
+          side: side,
+          color: const Color(0xFF1B1E24),
         );
       case PrivacyPresetOption.black:
-        return const BoxDecoration(color: CupertinoColors.black);
+        return AppleTokens.superellipseDecoration(
+          radius: borderRadius,
+          side: side,
+          color: CupertinoColors.black,
+        );
       case PrivacyPresetOption.custom:
-        return const BoxDecoration(
-          gradient: LinearGradient(
+        return AppleTokens.superellipseDecoration(
+          radius: borderRadius,
+          side: side,
+          gradient: const LinearGradient(
             colors: [Color(0xFF2B2D33), Color(0xFF1B1C20)],
           ),
         );
@@ -443,15 +472,7 @@ class _PresetThumbnail extends StatelessWidget {
       onTap: onTap,
       child: Container(
         width: 96,
-        decoration: _previewDecoration().copyWith(
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected
-                ? AppleTokens.accentLight
-                : AppleTokens.separator(context),
-            width: selected ? 2.2 : 0.8,
-          ),
-        ),
+        decoration: _previewDecoration(context),
         padding: const EdgeInsets.all(8),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,

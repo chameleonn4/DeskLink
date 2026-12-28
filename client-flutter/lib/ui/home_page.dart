@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/account_models.dart';
 import '../models/host_profile.dart';
 import '../services/account_discovery_service.dart';
+import '../services/app_update_service.dart';
 import '../services/storage_service.dart';
 import '../theme/apple_tokens.dart';
 import 'account_login_sheet.dart';
@@ -31,6 +32,7 @@ class _HomePageState extends State<HomePage> {
 
   final StorageService _storage = StorageService();
   final AccountDiscoveryService _accountService = AccountDiscoveryService();
+  final AppUpdateService _updateService = AppUpdateService();
 
   List<HostProfile> _manualHosts = [];
   String? _selectedManualHostId;
@@ -45,6 +47,8 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _accountService.addListener(_onAccountUpdate);
+    _updateService.addListener(_onUpdateServiceChanged);
+    _updateService.startAutoCheck();
     _loadAll();
   }
 
@@ -52,7 +56,14 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _accountService.removeListener(_onAccountUpdate);
     _accountService.dispose();
+    _updateService.removeListener(_onUpdateServiceChanged);
+    _updateService.dispose();
     super.dispose();
+  }
+
+  void _onUpdateServiceChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onAccountUpdate() {
@@ -156,16 +167,21 @@ class _HomePageState extends State<HomePage> {
           final isDark = AppleTokens.isDark(ctx);
           final labelColor = AppleTokens.label(ctx);
           final subColor = AppleTokens.label2(ctx);
+          const modalPadding = 16.0;
+          final innerRadius = AppleTokens.concentricRadius(
+            AppleTokens.radiusModal,
+            modalPadding,
+          );
           return SafeArea(
             child: Center(
               child: Container(
                 constraints: const BoxConstraints(maxWidth: 480),
                 margin: const EdgeInsets.all(16),
                 child: LiquidGlassSurface(
-                  variant: LiquidGlassVariant.regular,
+                  variant: LiquidGlassVariant.modal,
                   reduceTransparency: _prefs.reduceTransparency,
-                  borderRadius: BorderRadius.circular(AppleTokens.radius22),
-                  padding: const EdgeInsets.all(20),
+                  borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+                  padding: const EdgeInsets.all(modalPadding),
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -194,9 +210,9 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(height: 14),
                         Container(
                           padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
+                          decoration: AppleTokens.superellipseDecoration(
+                            radius: innerRadius,
                             color: AppleTokens.bgCell(ctx),
-                            borderRadius: BorderRadius.circular(14),
                           ),
                           child: Column(
                             children: [
@@ -296,6 +312,7 @@ class _HomePageState extends State<HomePage> {
                             variant: TactileButtonVariant.primary,
                             size: TactileButtonSize.regular,
                             expand: true,
+                            borderRadius: innerRadius,
                             label: '保存本机名称',
                             onPressed: () async {
                               await _accountService
@@ -358,6 +375,11 @@ class _HomePageState extends State<HomePage> {
           final subColor = AppleTokens.label2(ctx);
           final localMeshIps = _accountService.localMeshIps;
           final savedPeers = _accountService.savedMeshPeers;
+          const modalPadding = 16.0;
+          final innerRadius = AppleTokens.concentricRadius(
+            AppleTokens.radiusModal,
+            modalPadding,
+          );
 
           return SafeArea(
             child: Center(
@@ -365,10 +387,10 @@ class _HomePageState extends State<HomePage> {
                 constraints: const BoxConstraints(maxWidth: 520),
                 margin: const EdgeInsets.all(16),
                 child: LiquidGlassSurface(
-                  variant: LiquidGlassVariant.regular,
+                  variant: LiquidGlassVariant.modal,
                   reduceTransparency: _prefs.reduceTransparency,
-                  borderRadius: BorderRadius.circular(AppleTokens.radius22),
-                  padding: const EdgeInsets.all(20),
+                  borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+                  padding: const EdgeInsets.all(modalPadding),
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -414,9 +436,9 @@ class _HomePageState extends State<HomePage> {
                         // 本机检测到的组网 IP
                         Container(
                           padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
+                          decoration: AppleTokens.superellipseDecoration(
+                            radius: innerRadius,
                             color: AppleTokens.bgCell(ctx),
-                            borderRadius: BorderRadius.circular(14),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -557,6 +579,7 @@ class _HomePageState extends State<HomePage> {
                           variant: TactileButtonVariant.primary,
                           size: TactileButtonSize.regular,
                           expand: true,
+                          borderRadius: innerRadius,
                           label: adding ? '正在探测在线状态...' : '添加并自动探测',
                           onPressed: adding
                               ? null
@@ -589,9 +612,9 @@ class _HomePageState extends State<HomePage> {
                         if (savedPeers.isEmpty)
                           Container(
                             padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
+                            decoration: AppleTokens.superellipseDecoration(
+                              radius: innerRadius,
                               color: AppleTokens.bgCell(ctx),
-                              borderRadius: BorderRadius.circular(14),
                             ),
                             child: Text(
                               '暂未绑定。在笔记本/iPad/iPhone 上填一次台式机的 Tailscale IP（或同 Wi-Fi 下自动记住一次），之后跨任何网络打开软件都会在「全部设备」里自动亮绿上线。',
@@ -600,9 +623,9 @@ class _HomePageState extends State<HomePage> {
                           )
                         else
                           Container(
-                            decoration: BoxDecoration(
+                            decoration: AppleTokens.superellipseDecoration(
+                              radius: innerRadius,
                               color: AppleTokens.bgCell(ctx),
-                              borderRadius: BorderRadius.circular(14),
                             ),
                             child: Column(
                               children: [
@@ -757,13 +780,19 @@ class _HomePageState extends State<HomePage> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
           final isDark = AppleTokens.isDark(ctx);
+          const modalPadding = 16.0;
+          final innerRadius = AppleTokens.concentricRadius(
+            AppleTokens.radiusModal,
+            modalPadding,
+          );
           return Container(
             constraints: const BoxConstraints(maxWidth: 560, maxHeight: 680),
             margin: const EdgeInsets.all(16),
             child: LiquidGlassSurface(
-              variant: LiquidGlassVariant.regular,
+              variant: LiquidGlassVariant.modal,
               reduceTransparency: _prefs.reduceTransparency,
-              padding: const EdgeInsets.all(20),
+              borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+              padding: const EdgeInsets.all(modalPadding),
               child: SafeArea(
                 top: false,
                 child: SingleChildScrollView(
@@ -883,6 +912,7 @@ class _HomePageState extends State<HomePage> {
                             TactileButton(
                               variant: TactileButtonVariant.destructive,
                               size: TactileButtonSize.regular,
+                              borderRadius: innerRadius,
                               label: '删除',
                               onPressed: () async {
                                 final next = _manualHosts
@@ -899,6 +929,7 @@ class _HomePageState extends State<HomePage> {
                               variant: TactileButtonVariant.primary,
                               size: TactileButtonSize.regular,
                               expand: true,
+                              borderRadius: innerRadius,
                               label: connectAfterSave ? '保存并连接' : '保存设备',
                               onPressed: () async {
                                 final saved = HostProfile(
@@ -967,26 +998,33 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// Windows 笔记本 / iPad Air：Apple HIG Split View（左侧 Regular Liquid Glass + 右侧实心分组工作区）
+  /// Windows 笔记本 / iPad Air：Apple HIG Split View（左侧六层液态玻璃侧边栏 + 右侧实心分组工作区）
   Widget _buildRegularSplitLayout(BuildContext context) {
     final computers = _accountService.computerDevices;
     final sess = _accountService.session;
 
     return CupertinoPageScaffold(
       backgroundColor: AppleTokens.bgGrouped(context),
-      child: SafeArea(
-        child: Row(
-          children: [
-            // Functional Layer: 左侧 Regular Liquid Glass 侧边栏
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
-              child: SizedBox(
-                width: 276,
-                child: LiquidGlassSurface(
-                  variant: LiquidGlassVariant.regular,
-                  reduceTransparency: _prefs.reduceTransparency,
-                  borderRadius: BorderRadius.circular(18),
-                  padding: const EdgeInsets.all(14),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 柔和环境氛围光晕：为液态玻璃提供真实可折射与 180% 饱和提亮的底层光色
+          if (!_prefs.reduceTransparency)
+            const IgnorePointer(child: _LiquidGlassAmbientBackdrop()),
+          SafeArea(
+            child: Row(
+              children: [
+                // Functional Layer: 左侧六层液态玻璃侧边栏
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
+                  child: SizedBox(
+                    width: 276,
+                    child: LiquidGlassSurface(
+                      variant: LiquidGlassVariant.regular,
+                      reduceTransparency: _prefs.reduceTransparency,
+                      borderRadius:
+                          BorderRadius.circular(AppleTokens.radiusSidebar),
+                      padding: const EdgeInsets.all(12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -1097,8 +1135,20 @@ class _HomePageState extends State<HomePage> {
                   _buildSettingsBody(context, showTitle: true),
               },
             ),
-          ],
-        ),
+              ],
+            ),
+          ),
+          // 右上角应用内更新推送浮层（检测到新版本自动亮起，支持应用内一键覆盖升级）
+          Positioned(
+            top: 12,
+            right: 16,
+            child: SafeArea(
+              bottom: false,
+              left: false,
+              child: _buildTopRightUpdatePill(context),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1124,11 +1174,11 @@ class _HomePageState extends State<HomePage> {
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
+                    decoration: AppleTokens.superellipseDecoration(
+                      radius: 999,
                       color: canConnect
                           ? AppleTokens.green(context).withValues(alpha: 0.16)
                           : AppleTokens.fill2(context),
-                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1174,10 +1224,10 @@ class _HomePageState extends State<HomePage> {
                         horizontal: 10,
                         vertical: 4,
                       ),
-                      decoration: BoxDecoration(
+                      decoration: AppleTokens.superellipseDecoration(
+                        radius: 8,
                         color: AppleTokens.accentText(context)
                             .withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
                         '本机',
@@ -1200,151 +1250,169 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 18),
 
-              // 主视觉卡片（纯内容层实心容器 + 中央 Clear Glass 进入桌面主 CTA）
-              Container(
-                decoration: BoxDecoration(
-                  color: AppleTokens.bgCell(context),
-                  borderRadius: BorderRadius.circular(AppleTokens.radius22),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 16:9 精致极光深空桌面封面
-                    AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          const DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  Color(0xFF0A2E6E),
-                                  Color(0xFF0055C9),
-                                  Color(0xFF141E3C),
-                                ],
-                              ),
-                            ),
-                          ),
-                          // 柔和光晕
-                          Positioned(
-                            right: -60,
-                            top: -40,
-                            child: Container(
-                              width: 280,
-                              height: 280,
+              // 主视觉卡片（超椭圆裁剪 + 底部操作栏同心圆角 22 - 12 = 10）
+              ClipRSuperellipse(
+                borderRadius: BorderRadius.circular(AppleTokens.radius22),
+                child: DecoratedBox(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: AppleTokens.radius22,
+                    color: AppleTokens.bgCell(context),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 16:9 精致极光深空桌面封面
+                      AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            const DecoratedBox(
                               decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: const Color(0xFF38B6FF)
-                                    .withValues(alpha: 0.25),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Color(0xFF0A2E6E),
+                                    Color(0xFF0055C9),
+                                    Color(0xFF141E3C),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          Positioned(
-                            left: 20,
-                            bottom: 16,
-                            child: Text(
-                              '2K · ${device.maxFps}Hz · NVENC 零拷贝',
-                              style: const TextStyle(
-                                color: Color(0xCCFFFFFF),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
+                            // 柔和光晕
+                            Positioned(
+                              right: -60,
+                              top: -40,
+                              child: Container(
+                                width: 280,
+                                height: 280,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: const Color(0xFF38B6FF)
+                                      .withValues(alpha: 0.25),
+                                ),
                               ),
                             ),
-                          ),
-                          Center(
-                            child: TactileButton(
-                              variant: canConnect
-                                  ? TactileButtonVariant.primary
-                                  : TactileButtonVariant.secondary,
-                              size: TactileButtonSize.large,
-                              borderRadius: 999,
-                              forceDark: true,
-                              label: canConnect ? '进入桌面' : '设备未上线',
-                              trailingIcon: canConnect
-                                  ? CupertinoIcons.arrow_right
-                                  : null,
-                              onPressed: canConnect
-                                  ? () => _connectAccountDevice(device)
-                                  : null,
+                            Positioned(
+                              left: 20,
+                              bottom: 16,
+                              child: Text(
+                                '2K · ${device.maxFps}Hz · NVENC 零拷贝',
+                                style: const TextStyle(
+                                  color: Color(0xCCFFFFFF),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
+                            Center(
+                              child: TactileButton(
+                                variant: canConnect
+                                    ? TactileButtonVariant.primary
+                                    : TactileButtonVariant.secondary,
+                                size: TactileButtonSize.large,
+                                borderRadius: 999,
+                                forceDark: true,
+                                label: canConnect ? '进入桌面' : '设备未上线',
+                                trailingIcon: canConnect
+                                    ? CupertinoIcons.arrow_right
+                                    : null,
+                                onPressed: canConnect
+                                    ? () => _connectAccountDevice(device)
+                                    : null,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
 
-                    // 卡片底部 4 项拟物快捷操作栏（Secondary 实体按键）
-                    Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TactileButton(
-                              variant: TactileButtonVariant.secondary,
-                              size: TactileButtonSize.compact,
-                              expand: true,
-                              leadingIcon: CupertinoIcons.folder,
-                              label: '文件传输',
-                              onPressed: canConnect
-                                  ? () => _connectAccountDevice(
-                                        device,
-                                        openFiles: true,
-                                      )
-                                  : null,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TactileButton(
-                              variant: TactileButtonVariant.secondary,
-                              size: TactileButtonSize.compact,
-                              expand: true,
-                              leadingIcon: CupertinoIcons.eye,
-                              label: '观看模式',
-                              onPressed: canConnect
-                                  ? () => _connectAccountDevice(
-                                        device,
-                                        viewOnly: true,
-                                      )
-                                  : null,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TactileButton(
-                              variant: TactileButtonVariant.secondary,
-                              size: TactileButtonSize.compact,
-                              expand: true,
-                              leadingIcon: CupertinoIcons.shield,
-                              label: '隐私屏保',
-                              onPressed: canConnect
-                                  ? () => _connectAccountDevice(
-                                        device,
-                                        openPrivacy: true,
-                                      )
-                                  : null,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TactileButton(
-                              variant: TactileButtonVariant.tertiary,
-                              size: TactileButtonSize.compact,
-                              expand: true,
-                              leadingIcon: CupertinoIcons.slider_horizontal_3,
-                              label: '偏好设置',
-                              onPressed: () => setState(
-                                () => _section = _WorkspaceSection.settings,
+                      // 卡片底部 4 项拟物快捷操作栏（同心内缩 22 - 12 = 10）
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.secondary,
+                                size: TactileButtonSize.compact,
+                                expand: true,
+                                borderRadius: AppleTokens.concentricRadius(
+                                  AppleTokens.radius22,
+                                  12,
+                                ),
+                                leadingIcon: CupertinoIcons.folder,
+                                label: '文件传输',
+                                onPressed: canConnect
+                                    ? () => _connectAccountDevice(
+                                          device,
+                                          openFiles: true,
+                                        )
+                                    : null,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.secondary,
+                                size: TactileButtonSize.compact,
+                                expand: true,
+                                borderRadius: AppleTokens.concentricRadius(
+                                  AppleTokens.radius22,
+                                  12,
+                                ),
+                                leadingIcon: CupertinoIcons.eye,
+                                label: '观看模式',
+                                onPressed: canConnect
+                                    ? () => _connectAccountDevice(
+                                          device,
+                                          viewOnly: true,
+                                        )
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.secondary,
+                                size: TactileButtonSize.compact,
+                                expand: true,
+                                borderRadius: AppleTokens.concentricRadius(
+                                  AppleTokens.radius22,
+                                  12,
+                                ),
+                                leadingIcon: CupertinoIcons.shield,
+                                label: '隐私屏保',
+                                onPressed: canConnect
+                                    ? () => _connectAccountDevice(
+                                          device,
+                                          openPrivacy: true,
+                                        )
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.tertiary,
+                                size: TactileButtonSize.compact,
+                                expand: true,
+                                borderRadius: AppleTokens.concentricRadius(
+                                  AppleTokens.radius22,
+                                  12,
+                                ),
+                                leadingIcon: CupertinoIcons.slider_horizontal_3,
+                                label: '偏好设置',
+                                onPressed: () => setState(
+                                  () => _section = _WorkspaceSection.settings,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -1412,9 +1480,9 @@ class _HomePageState extends State<HomePage> {
               // 提示卡片：说明“本机直连零云端流量负担”
               Container(
                 padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
+                decoration: AppleTokens.superellipseDecoration(
+                  radius: AppleTokens.radiusCard,
                   color: AppleTokens.bgCell(context),
-                  borderRadius: BorderRadius.circular(AppleTokens.radius14),
                 ),
                 child: Row(
                   children: [
@@ -1461,9 +1529,9 @@ class _HomePageState extends State<HomePage> {
                     horizontal: 16,
                     vertical: 14,
                   ),
-                  decoration: BoxDecoration(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: AppleTokens.radiusCard,
                     color: AppleTokens.bgCell(context),
-                    borderRadius: BorderRadius.circular(AppleTokens.radius14),
                   ),
                   child: Row(
                     children: [
@@ -1524,9 +1592,9 @@ class _HomePageState extends State<HomePage> {
               if (computers.isEmpty)
                 Container(
                   padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: AppleTokens.radiusCard,
                     color: AppleTokens.bgCell(context),
-                    borderRadius: BorderRadius.circular(AppleTokens.radius14),
                   ),
                   child: Text(
                     loggedIn
@@ -1540,9 +1608,9 @@ class _HomePageState extends State<HomePage> {
                 )
               else
                 Container(
-                  decoration: BoxDecoration(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: AppleTokens.radiusCard,
                     color: AppleTokens.bgCell(context),
-                    borderRadius: BorderRadius.circular(AppleTokens.radius14),
                   ),
                   child: Column(
                     children: [
@@ -1578,9 +1646,9 @@ class _HomePageState extends State<HomePage> {
                 ),
                 const SizedBox(height: 8),
                 Container(
-                  decoration: BoxDecoration(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: AppleTokens.radiusCard,
                     color: AppleTokens.bgCell(context),
-                    borderRadius: BorderRadius.circular(AppleTokens.radius14),
                   ),
                   child: Column(
                     children: [
@@ -1685,10 +1753,24 @@ class _HomePageState extends State<HomePage> {
             backgroundColor: AppleTokens.bgGrouped(ctx),
             navigationBar: CupertinoNavigationBar(
               middle: const Text('我的设备'),
-              trailing: CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: _openAccountLogin,
-                child: const Icon(CupertinoIcons.person_crop_circle),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_updateService.hasUpdate)
+                    CupertinoButton(
+                      padding: const EdgeInsets.only(right: 6),
+                      onPressed: _openUpdateModal,
+                      child: Icon(
+                        CupertinoIcons.arrow_down_circle_fill,
+                        color: AppleTokens.accentFill(ctx),
+                      ),
+                    ),
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: _openAccountLogin,
+                    child: const Icon(CupertinoIcons.person_crop_circle),
+                  ),
+                ],
               ),
             ),
             child: SafeArea(child: _buildAllDevicesPane(ctx)),
@@ -1987,16 +2069,501 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+        const SizedBox(height: 18),
+        CupertinoListSection.insetGrouped(
+          backgroundColor: AppleTokens.bgGrouped(context),
+          margin: EdgeInsets.zero,
+          header: Text('关于与软件更新', style: headerStyle),
+          footer: Text(
+            '检测到 GitHub 新版本时会在主界面右上角主动推送提醒；Windows 端支持应用内一键下载并静默覆盖升级，无需卸载重装，自动保留账号与配置。',
+            style: footerStyle,
+          ),
+          children: [
+            CupertinoListTile(
+              backgroundColor: AppleTokens.bgCell(context),
+              title: Text('当前版本 v$kAppVersion', style: titleStyle),
+              subtitle: Text(_updateStatusSummary(), style: subStyle),
+              trailing: TactileButton(
+                variant: _updateService.hasUpdate
+                    ? TactileButtonVariant.primary
+                    : TactileButtonVariant.secondary,
+                size: TactileButtonSize.compact,
+                label: _updateService.phase == UpdatePhase.checking
+                    ? '检查中...'
+                    : (_updateService.hasUpdate
+                        ? '更新到 v${_updateService.latestRelease!.version}'
+                        : '检查更新'),
+                onPressed: _updateService.phase == UpdatePhase.checking
+                    ? null
+                    : () {
+                        if (!_updateService.hasUpdate) {
+                          _updateService.checkForUpdates(silent: false);
+                        }
+                        _openUpdateModal();
+                      },
+              ),
+            ),
+          ],
+        ),
       ],
+    );
+  }
+
+  String _updateStatusSummary() {
+    switch (_updateService.phase) {
+      case UpdatePhase.checking:
+        return '正在检查 GitHub 最新版本...';
+      case UpdatePhase.available:
+        final rel = _updateService.latestRelease;
+        return rel != null
+            ? '发现新版本 v${rel.version}（${rel.formattedSize.isNotEmpty ? rel.formattedSize : '可立即更新'}）'
+            : '发现新版本';
+      case UpdatePhase.downloading:
+        final pct = (_updateService.downloadProgress * 100).round();
+        return '正在下载新版本安装包（$pct%）...';
+      case UpdatePhase.installing:
+        return '下载完成，正在启动自动覆盖安装...';
+      case UpdatePhase.upToDate:
+        return '已是最新版本';
+      case UpdatePhase.error:
+        return _updateService.errorMessage ?? '检查更新失败，点击重试';
+      case UpdatePhase.idle:
+        return '支持应用内一键覆盖更新';
+    }
+  }
+
+  Widget _buildTopRightUpdatePill(BuildContext context) {
+    final phase = _updateService.phase;
+    final hasUpdate = _updateService.hasUpdate;
+    final latest = _updateService.latestRelease;
+
+    // 1. 正在下载 / 安装中：右上角实时展示下载进度胶囊
+    if (phase == UpdatePhase.downloading || phase == UpdatePhase.installing) {
+      final pct = (_updateService.downloadProgress * 100).round();
+      return LiquidGlassSurface(
+        variant: LiquidGlassVariant.regular,
+        reduceTransparency: _prefs.reduceTransparency,
+        borderRadius: BorderRadius.circular(999),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: TactileButton(
+          variant: TactileButtonVariant.primary,
+          size: TactileButtonSize.compact,
+          borderRadius: 999,
+          onPressed: _openUpdateModal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CupertinoActivityIndicator(
+                radius: 7,
+                color: CupertinoColors.white,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                phase == UpdatePhase.installing
+                    ? '正在安装更新...'
+                    : '下载更新 $pct%',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: CupertinoColors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 2. 检测到新版本且未手动折叠：右上角醒目推送胶囊（支持一键打开更新弹窗或暂收起）
+    if (hasUpdate && latest != null && !_updateService.dismissedBanner) {
+      return LiquidGlassSurface(
+        variant: LiquidGlassVariant.regular,
+        reduceTransparency: _prefs.reduceTransparency,
+        borderRadius: BorderRadius.circular(999),
+        padding: const EdgeInsets.fromLTRB(5, 4, 4, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TactileButton(
+              variant: TactileButtonVariant.primary,
+              size: TactileButtonSize.compact,
+              borderRadius: 999,
+              onPressed: _openUpdateModal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: CupertinoColors.white,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '发现新版本 v${latest.version} · 立即更新',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: CupertinoColors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 2),
+            TactileButton(
+              variant: TactileButtonVariant.ghost,
+              size: TactileButtonSize.compact,
+              borderRadius: 999,
+              leadingIcon: CupertinoIcons.xmark,
+              onPressed: _updateService.dismissBannerForSession,
+            ),
+          ],
+        ),
+      );
+    }
+
+    // 3. 常规状态：右上角轻量版本/检查更新入口（若有未读更新则保留彩色提醒圆点）
+    return LiquidGlassSurface(
+      variant: LiquidGlassVariant.regular,
+      reduceTransparency: _prefs.reduceTransparency,
+      borderRadius: BorderRadius.circular(999),
+      padding: const EdgeInsets.all(3),
+      child: TactileButton(
+        variant: TactileButtonVariant.ghost,
+        size: TactileButtonSize.compact,
+        borderRadius: 999,
+        onPressed: () {
+          if (!hasUpdate && phase != UpdatePhase.checking) {
+            _updateService.checkForUpdates(silent: false);
+          }
+          _openUpdateModal();
+        },
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (phase == UpdatePhase.checking)
+              const CupertinoActivityIndicator(radius: 6.5)
+            else
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: hasUpdate
+                      ? AppleTokens.accentFill(context)
+                      : AppleTokens.green(context),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            const SizedBox(width: 6),
+            Text(
+              hasUpdate && latest != null
+                  ? 'v${latest.version} 可更新'
+                  : 'v$kAppVersion',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: hasUpdate
+                    ? AppleTokens.accentText(context)
+                    : AppleTokens.label2(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openUpdateModal() async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => AnimatedBuilder(
+        animation: _updateService,
+        builder: (ctx, _) {
+          final labelColor = AppleTokens.label(ctx);
+          final subColor = AppleTokens.label2(ctx);
+          const modalPadding = 18.0;
+          final innerRadius = AppleTokens.concentricRadius(
+            AppleTokens.radiusModal,
+            modalPadding,
+          );
+          final rel = _updateService.latestRelease;
+          final phase = _updateService.phase;
+          final hasUpdate = _updateService.hasUpdate && rel != null;
+          final pct = (_updateService.downloadProgress * 100).round();
+          final dlMb = (_updateService.downloadedBytes / (1024 * 1024))
+              .toStringAsFixed(1);
+          final totalMb = _updateService.totalBytes > 0
+              ? (_updateService.totalBytes / (1024 * 1024)).toStringAsFixed(1)
+              : '--';
+
+          return SafeArea(
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 480),
+                margin: const EdgeInsets.all(16),
+                child: LiquidGlassSurface(
+                  variant: LiquidGlassVariant.modal,
+                  reduceTransparency: _prefs.reduceTransparency,
+                  borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+                  padding: const EdgeInsets.all(modalPadding),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                hasUpdate
+                                    ? CupertinoIcons.arrow_down_circle_fill
+                                    : CupertinoIcons.checkmark_seal_fill,
+                                size: 22,
+                                color: hasUpdate
+                                    ? AppleTokens.accentFill(ctx)
+                                    : AppleTokens.green(ctx),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                hasUpdate ? '发现新版本' : 'DeskLink 软件更新',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: labelColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                          TactileButton(
+                            variant: TactileButtonVariant.ghost,
+                            size: TactileButtonSize.compact,
+                            borderRadius: 999,
+                            leadingIcon: CupertinoIcons.xmark,
+                            onPressed: () => Navigator.of(ctx).pop(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: AppleTokens.superellipseDecoration(
+                          radius: innerRadius,
+                          color: AppleTokens.bgCell(ctx),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  hasUpdate
+                                      ? 'v$kAppVersion  →  v${rel.version}'
+                                      : '当前版本：v$kAppVersion',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: labelColor,
+                                  ),
+                                ),
+                                if (hasUpdate && rel.formattedSize.isNotEmpty)
+                                  Text(
+                                    rel.formattedSize,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: subColor,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              hasUpdate
+                                  ? '无需先卸载旧版，点击更新后将自动静默覆盖升级，完整保留账号与全部设置，完成后自动重启 DeskLink。'
+                                  : _updateStatusSummary(),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.45,
+                                color: subColor,
+                              ),
+                            ),
+                            if (hasUpdate && rel.releaseNotes.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              Container(
+                                height: 0.5,
+                                color: AppleTokens.separator(ctx),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '本次更新内容',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: labelColor,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxHeight: 180),
+                                child: SingleChildScrollView(
+                                  child: Text(
+                                    rel.releaseNotes,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      height: 1.5,
+                                      color: subColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (phase == UpdatePhase.downloading ||
+                          phase == UpdatePhase.installing) ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              phase == UpdatePhase.installing
+                                  ? '下载完成，正在启动自动覆盖安装...'
+                                  : '正在下载更新安装包...',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: labelColor,
+                              ),
+                            ),
+                            Text(
+                              phase == UpdatePhase.installing
+                                  ? '100%'
+                                  : '$dlMb / $totalMb MB ($pct%)',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: subColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            height: 8,
+                            color: AppleTokens.fill2(ctx),
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: _updateService.downloadProgress
+                                  .clamp(0.02, 1.0),
+                              child: Container(
+                                color: AppleTokens.accentFill(ctx),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_updateService.errorMessage != null &&
+                          phase == UpdatePhase.error) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          _updateService.errorMessage!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppleTokens.redFill(ctx),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          if (phase == UpdatePhase.downloading) ...[
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.secondary,
+                                size: TactileButtonSize.regular,
+                                expand: true,
+                                borderRadius: innerRadius,
+                                label: '取消下载',
+                                onPressed: _updateService.cancelDownload,
+                              ),
+                            ),
+                          ] else if (hasUpdate) ...[
+                            TactileButton(
+                              variant: TactileButtonVariant.secondary,
+                              size: TactileButtonSize.regular,
+                              borderRadius: innerRadius,
+                              label: '稍后',
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.primary,
+                                size: TactileButtonSize.regular,
+                                expand: true,
+                                borderRadius: innerRadius,
+                                label: Platform.isWindows && rel.hasWindowsSetup
+                                    ? '一键下载并覆盖更新'
+                                    : '前往 GitHub 查看更新',
+                                onPressed: phase == UpdatePhase.installing
+                                    ? null
+                                    : () {
+                                        if (Platform.isWindows &&
+                                            rel.hasWindowsSetup) {
+                                          _updateService
+                                              .downloadAndInstallWindowsUpdate();
+                                        } else {
+                                          _updateService
+                                              .openReleasePageInBrowser();
+                                        }
+                                      },
+                              ),
+                            ),
+                          ] else ...[
+                            Expanded(
+                              child: TactileButton(
+                                variant: TactileButtonVariant.primary,
+                                size: TactileButtonSize.regular,
+                                expand: true,
+                                borderRadius: innerRadius,
+                                label: phase == UpdatePhase.checking
+                                    ? '正在检查更新...'
+                                    : '重新检查更新',
+                                onPressed: phase == UpdatePhase.checking
+                                    ? null
+                                    : () => _updateService.checkForUpdates(
+                                          silent: false,
+                                        ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
   Widget _buildEmptyManualState(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(28),
-      decoration: BoxDecoration(
+      decoration: AppleTokens.superellipseDecoration(
+        radius: AppleTokens.radiusCard,
         color: AppleTokens.bgCell(context),
-        borderRadius: BorderRadius.circular(AppleTokens.radius14),
       ),
       child: Column(
         children: [
@@ -2042,7 +2609,7 @@ class _AccountSidebarCard extends StatelessWidget {
       variant: TactileButtonVariant.secondary,
       size: TactileButtonSize.compact,
       expand: true,
-      borderRadius: 14,
+      borderRadius: AppleTokens.concentricRadius(AppleTokens.radiusSidebar, 12),
       onPressed: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
@@ -2140,7 +2707,7 @@ class _SidebarAccountDeviceRow extends StatelessWidget {
           : TactileButtonVariant.ghost,
       size: TactileButtonSize.compact,
       expand: true,
-      borderRadius: 10,
+      borderRadius: AppleTokens.concentricRadius(AppleTokens.radiusSidebar, 12),
       onPressed: onTap,
       child: Row(
         children: [
@@ -2212,7 +2779,7 @@ class _AllDeviceRow extends StatelessWidget {
             ? CupertinoIcons.device_laptop
             : CupertinoIcons.device_phone_portrait);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      padding: const EdgeInsets.all(6),
       child: Row(
         children: [
           Expanded(
@@ -2220,7 +2787,8 @@ class _AllDeviceRow extends StatelessWidget {
               variant: TactileButtonVariant.ghost,
               size: TactileButtonSize.compact,
               expand: true,
-              borderRadius: 12,
+              borderRadius:
+                  AppleTokens.concentricRadius(AppleTokens.radiusCard, 6),
               onPressed: onTap ?? onInfoTap,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
@@ -2229,10 +2797,10 @@ class _AllDeviceRow extends StatelessWidget {
                     Container(
                       width: 38,
                       height: 38,
-                      decoration: BoxDecoration(
+                      decoration: AppleTokens.superellipseDecoration(
+                        radius: 8,
                         color: AppleTokens.accentText(context)
                             .withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(10),
                       ),
                       child: Icon(
                         icon,
@@ -2266,10 +2834,10 @@ class _AllDeviceRow extends StatelessWidget {
                                     horizontal: 7,
                                     vertical: 2,
                                   ),
-                                  decoration: BoxDecoration(
+                                  decoration: AppleTokens.superellipseDecoration(
+                                    radius: 6,
                                     color: AppleTokens.accentText(context)
                                         .withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: Text(
                                     '本机',
@@ -2405,7 +2973,7 @@ class _SidebarNavRow extends StatelessWidget {
           : TactileButtonVariant.ghost,
       size: TactileButtonSize.compact,
       expand: true,
-      borderRadius: 10,
+      borderRadius: AppleTokens.concentricRadius(AppleTokens.radiusSidebar, 12),
       onPressed: onTap,
       child: Row(
         children: [
@@ -2448,11 +3016,13 @@ class _CompactHostCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const cardRadius = 24.0;
+    const cardPadding = 14.0;
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
+      padding: const EdgeInsets.all(cardPadding),
+      decoration: AppleTokens.superellipseDecoration(
+        radius: cardRadius,
         color: AppleTokens.bgCell(context),
-        borderRadius: BorderRadius.circular(AppleTokens.radius14),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2502,6 +3072,7 @@ class _CompactHostCard extends StatelessWidget {
             variant: TactileButtonVariant.primary,
             size: TactileButtonSize.regular,
             expand: true,
+            borderRadius: AppleTokens.concentricRadius(cardRadius, cardPadding),
             label: '连接桌面',
             trailingIcon: CupertinoIcons.arrow_right,
             onPressed: onConnect,
@@ -2540,20 +3111,90 @@ class _AppleFormField extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        CupertinoTextField(
-          controller: controller,
-          placeholder: placeholder,
-          obscureText: obscureText,
-          style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
-          placeholderStyle:
-              TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          decoration: BoxDecoration(
+        DecoratedBox(
+          decoration: AppleTokens.superellipseDecoration(
+            radius: AppleTokens.concentricRadius(AppleTokens.radiusModal, 16),
             color: isDark ? const Color(0xFF1A2F48) : AppleTokens.bgCellLight,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
+            side: BorderSide(
               color: AppleTokens.separator(context),
               width: 0.6,
+            ),
+          ),
+          child: CupertinoTextField(
+            controller: controller,
+            placeholder: placeholder,
+            obscureText: obscureText,
+            style: TextStyle(color: AppleTokens.label(context), fontSize: 14),
+            placeholderStyle:
+                TextStyle(color: AppleTokens.label2(context), fontSize: 13.5),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: null,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 为液态玻璃侧边栏与浮层提供柔和可折射的环境光晕底色，右侧内容区保持克制通透
+class _LiquidGlassAmbientBackdrop extends StatelessWidget {
+  const _LiquidGlassAmbientBackdrop();
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = AppleTokens.isDark(context);
+    final topOrb = isDark
+        ? const Color(0x3D2D7FF9) // 深海蓝光晕
+        : const Color(0x38E58B5B); // 暖杏橙光晕
+    final bottomOrb = isDark
+        ? const Color(0x33FF5CA8) // 柔和洋红极光
+        : const Color(0x2E74B3CE); // 淡天青柔光
+    final cornerOrb = isDark
+        ? const Color(0x2434D399) // 翡翠微光
+        : const Color(0x2EEAC478); // 香槟暖金
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned(
+          left: -70,
+          top: -60,
+          child: Container(
+            width: 340,
+            height: 340,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [topOrb, topOrb.withValues(alpha: 0)],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 20,
+          bottom: -90,
+          child: Container(
+            width: 360,
+            height: 360,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [bottomOrb, bottomOrb.withValues(alpha: 0)],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: -100,
+          top: -80,
+          child: Container(
+            width: 320,
+            height: 320,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [cornerOrb, cornerOrb.withValues(alpha: 0)],
+              ),
             ),
           ),
         ),

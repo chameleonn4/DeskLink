@@ -34,6 +34,7 @@ pub enum InputEvent {
     TextInput {
         text: String,
     },
+    ReleaseAllKeys,
 }
 
 pub fn handle_input_event(ev: InputEvent, active_display: &DisplayInfo) {
@@ -52,6 +53,26 @@ pub fn handle_input_event(ev: InputEvent, active_display: &DisplayInfo) {
             }
         }
         InputEvent::TextInput { text } => send_unicode_text(&text),
+        InputEvent::ReleaseAllKeys => release_modifier_keys(),
+    }
+}
+
+pub fn release_key_code(code: &str) {
+    send_key_code(code, false);
+}
+
+pub fn release_modifier_keys() {
+    for code in [
+        "ControlLeft",
+        "ControlRight",
+        "ShiftLeft",
+        "ShiftRight",
+        "AltLeft",
+        "AltRight",
+        "MetaLeft",
+        "MetaRight",
+    ] {
+        send_key_code(code, false);
     }
 }
 
@@ -205,8 +226,8 @@ fn send_mouse_wheel(dx: i32, dy: i32) {
 #[cfg(windows)]
 fn send_key_code(code: &str, down: bool) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+        MapVirtualKeyW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC_EX, VIRTUAL_KEY,
     };
 
     let Some((vk, extended)) = dom_code_to_vk(code) else {
@@ -214,9 +235,13 @@ fn send_key_code(code: &str, down: bool) {
         return;
     };
 
-    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
-    let mut flags = KEYEVENTF_SCANCODE;
-    if extended {
+    // 同时传入准确的 wVk + 硬件 wScan（不设 KEYEVENTF_SCANCODE，避免忽略 wVk 导致中文输入法与多布局异常）
+    let scan_ex = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
+    let scan = (scan_ex & 0xFF) as u16;
+    let is_extended = extended || (scan_ex & 0xFF00) == 0xE000 || (scan_ex & 0xFF00) == 0xE100;
+
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if is_extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     if !down {
@@ -355,7 +380,7 @@ fn dom_code_to_vk(code: &str) -> Option<(u16, bool)> {
 
         // Modifiers
         "ShiftLeft" => (0xA0, false),
-        "ShiftRight" => (0xA1, true),
+        "ShiftRight" => (0xA1, false),
         "ControlLeft" => (0xA2, false),
         "ControlRight" => (0xA3, true),
         "AltLeft" => (0xA4, false),

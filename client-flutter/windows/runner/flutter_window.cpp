@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <imm.h>
 #include <flutter/standard_method_codec.h>
 
 #include <optional>
@@ -38,6 +39,21 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   SetupTrayChannel();
+
+  activate_instance_message_ =
+      ::RegisterWindowMessageW(kActivateInstanceMessageName);
+  taskbar_created_message_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+  if (activate_instance_message_ != 0) {
+    // 允许低权限/普通权限的二次启动进程向已运行实例发送唤醒消息（穿透 UIPI）
+    ::ChangeWindowMessageFilterEx(GetHandle(), activate_instance_message_,
+                                  MSGFLT_ALLOW, nullptr);
+  }
+  if (taskbar_created_message_ != 0) {
+    // 允许 Explorer 重启广播的 TaskbarCreated 穿透 UIPI，防止高权限下托盘图标丢失
+    ::ChangeWindowMessageFilterEx(GetHandle(), taskbar_created_message_,
+                                  MSGFLT_ALLOW, nullptr);
+  }
+
   InitTrayIcon();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -69,6 +85,15 @@ void FlutterWindow::SetupTrayChannel() {
           result->Error("INVALID_ARGS", "Expected string close action");
           return;
         }
+        if (call.method_name() == "setImeEnabled") {
+          if (const auto* enabled = std::get_if<bool>(call.arguments())) {
+            SetImeEnabled(*enabled);
+            result->Success(flutter::EncodableValue(true));
+            return;
+          }
+          result->Error("INVALID_ARGS", "Expected bool for setImeEnabled");
+          return;
+        }
         if (call.method_name() == "exitApp") {
           force_exit_ = true;
           RemoveTrayIcon();
@@ -80,10 +105,28 @@ void FlutterWindow::SetupTrayChannel() {
       });
 }
 
+void FlutterWindow::SetImeEnabled(bool enabled) {
+  const DWORD flags = enabled ? IACE_DEFAULT : 0;
+  if (HWND top_hwnd = GetHandle()) {
+    ::ImmAssociateContextEx(top_hwnd, nullptr, flags);
+  }
+  if (flutter_controller_ && flutter_controller_->view()) {
+    if (HWND view_hwnd = flutter_controller_->view()->GetNativeWindow()) {
+      ::ImmAssociateContextEx(view_hwnd, nullptr, flags);
+    }
+  }
+}
+
 void FlutterWindow::InitTrayIcon() {
   if (tray_added_) return;
   HWND hwnd = GetHandle();
   if (!hwnd) return;
+
+  if (tray_icon_owned_ && tray_data_.hIcon) {
+    ::DestroyIcon(tray_data_.hIcon);
+    tray_data_.hIcon = nullptr;
+    tray_icon_owned_ = false;
+  }
 
   ZeroMemory(&tray_data_, sizeof(tray_data_));
   tray_data_.cbSize = sizeof(NOTIFYICONDATAW);
@@ -95,34 +138,53 @@ void FlutterWindow::InitTrayIcon() {
       GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
       GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
       LR_DEFAULTCOLOR));
-  if (!tray_data_.hIcon) {
+  if (tray_data_.hIcon) {
+    tray_icon_owned_ = true;
+  } else {
     tray_data_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    tray_icon_owned_ = false;
   }
   wcsncpy_s(tray_data_.szTip, L"DeskLink 远程控制", _TRUNCATE);
 
   if (Shell_NotifyIconW(NIM_ADD, &tray_data_)) {
     tray_added_ = true;
+  } else if (tray_icon_owned_ && tray_data_.hIcon) {
+    ::DestroyIcon(tray_data_.hIcon);
+    tray_data_.hIcon = nullptr;
+    tray_icon_owned_ = false;
   }
 }
 
 void FlutterWindow::RemoveTrayIcon() {
-  if (!tray_added_) return;
-  Shell_NotifyIconW(NIM_DELETE, &tray_data_);
-  if (tray_data_.hIcon) {
-    DestroyIcon(tray_data_.hIcon);
-    tray_data_.hIcon = nullptr;
+  if (tray_added_) {
+    Shell_NotifyIconW(NIM_DELETE, &tray_data_);
+    tray_added_ = false;
   }
-  tray_added_ = false;
+  if (tray_icon_owned_ && tray_data_.hIcon) {
+    ::DestroyIcon(tray_data_.hIcon);
+    tray_data_.hIcon = nullptr;
+    tray_icon_owned_ = false;
+  }
 }
 
 void FlutterWindow::RestoreFromTray() {
   HWND hwnd = GetHandle();
   if (!hwnd) return;
-  ShowWindow(hwnd, SW_SHOW);
-  if (IsIconic(hwnd)) {
-    ShowWindow(hwnd, SW_RESTORE);
+  if (::IsIconic(hwnd)) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ::ShowWindow(hwnd, SW_SHOW);
   }
-  SetForegroundWindow(hwnd);
+  // 临时置顶再取消置顶，确保从后台托盘或二次启动唤醒时可靠切到最前
+  ::SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  ::SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  ::BringWindowToTop(hwnd);
+  ::SetForegroundWindow(hwnd);
+  if (flutter_controller_) {
+    flutter_controller_->ForceRedraw();
+  }
 }
 
 void FlutterWindow::ShowTrayContextMenu() {
@@ -178,9 +240,28 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (activate_instance_message_ != 0 &&
+      message == activate_instance_message_) {
+    RestoreFromTray();
+    return 0;
+  }
+
+  if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
+    // Explorer 重启后自动重新注册唯一托盘图标，避免托盘丢失
+    tray_added_ = false;
+    InitTrayIcon();
+    return 0;
+  }
+
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    case WM_ENDSESSION:
+      if (wparam) {
+        force_exit_ = true;
+        RemoveTrayIcon();
+      }
       break;
     case WM_CLOSE:
       if (minimize_to_tray_ && !force_exit_) {

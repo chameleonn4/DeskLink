@@ -1,7 +1,7 @@
 name: desklink_client
 description: DeskLink 全原生跨平台远程控制客户端（Windows / iPadOS / iOS），遵循 Apple HIG 与 Liquid Glass 设计体系。
 publish_to: 'none'
-version: 0.2.0+2
+version: 1.2.0+1
 
 environment:
   sdk: ^3.10.0
@@ -28,3 +28,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - shaders/liquid_glass_lens.frag

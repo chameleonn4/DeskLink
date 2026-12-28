@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -32,7 +34,11 @@ class RemoteSessionPage extends StatefulWidget {
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
 }
 
-class _RemoteSessionPageState extends State<RemoteSessionPage> {
+class _RemoteSessionPageState extends State<RemoteSessionPage>
+    with WidgetsBindingObserver {
+  static const MethodChannel _windowChannel =
+      MethodChannel('com.desklink/window_tray');
+
   late final RemoteSessionController _controller;
   late TouchInputMode _touchMode;
   late bool _viewOnly;
@@ -45,6 +51,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   bool _altLatched = false;
   bool _shiftLatched = false;
   bool _initialPhase3Applied = false;
+  bool _modalOpen = false;
+  bool _pointerInVideo = false;
+  bool _localImeDisabled = false;
+  int _pressedMouseButtons = 0;
+  final Set<String> _pressedDomCodes = <String>{};
 
   // 触控板手势状态
   Offset? _lastTrackpadPos;
@@ -56,6 +67,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKeyEvent);
     _touchMode = widget.preferences.defaultTouchMode;
     _viewOnly = widget.initialViewOnly;
     _controller = RemoteSessionController(profile: widget.profile);
@@ -66,8 +79,56 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     });
   }
 
+  Future<void> _syncLocalImeState() async {
+    if (kIsWeb ||
+        !Platform.isWindows ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final shouldDisable = !_viewOnly &&
+        !_modalOpen &&
+        _controller.phase == SessionPhase.connected;
+    if (shouldDisable == _localImeDisabled) return;
+    _localImeDisabled = shouldDisable;
+    try {
+      await _windowChannel.invokeMethod<bool>('setImeEnabled', !shouldDisable);
+    } catch (_) {
+      // ignore in environments without native runner channel
+    }
+  }
+
+  void _releaseAllPressedKeys() {
+    if (_pressedDomCodes.isNotEmpty) {
+      for (final code in _pressedDomCodes.toList()) {
+        _controller.sendKey(code, false);
+      }
+      _pressedDomCodes.clear();
+    }
+    if (_controller.phase == SessionPhase.connected) {
+      _controller.releaseAllKeys();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // 切窗 / Alt+Tab 时立即释放远端按键，防止 Ctrl/Alt/Shift 卡死导致无法打字
+      _releaseAllPressedKeys();
+      if (_pointerInVideo && mounted) {
+        setState(() => _pointerInVideo = false);
+      }
+    }
+  }
+
   void _onControllerUpdate() {
     if (!mounted) return;
+    _syncLocalImeState();
+    if (_controller.phase != SessionPhase.connected) {
+      _pressedDomCodes.clear();
+      _pressedMouseButtons = 0;
+    }
     if (_controller.phase == SessionPhase.connected && !_initialPhase3Applied) {
       _initialPhase3Applied = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,6 +162,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKeyEvent);
+    _releaseAllPressedKeys();
+    if (_localImeDisabled &&
+        !kIsWeb &&
+        Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      _localImeDisabled = false;
+      _windowChannel.invokeMethod<bool>('setImeEnabled', true).catchError((_) => true);
+    }
     _controller.removeListener(_onControllerUpdate);
     _controller.dispose();
     _keyboardFocus.dispose();
@@ -132,38 +203,60 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   void _sendNormalizedPointer(Offset localPos, Size containerSize) {
     final rect = _computeVideoRect(containerSize);
-    if (!rect.contains(localPos)) return;
+    final inRect = rect.contains(localPos);
+    if (inRect != _pointerInVideo) {
+      setState(() => _pointerInVideo = inRect);
+    }
+    if (!inRect) return;
     final nx = (localPos.dx - rect.left) / rect.width;
     final ny = (localPos.dy - rect.top) / rect.height;
     _controller.sendMouseAbs(nx, ny);
   }
 
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (_viewOnly || _controller.phase != SessionPhase.connected) {
-      return KeyEventResult.ignored;
+  bool _handleHardwareKeyEvent(KeyEvent event) {
+    if (!mounted ||
+        _viewOnly ||
+        _modalOpen ||
+        _controller.phase != SessionPhase.connected) {
+      return false;
     }
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      return false;
+    }
+    // 仅在 Apple 平台将 Command 映射为 Ctrl，避免 Windows 笔记本按下 Win 键被误映射成 Ctrl
+    final shouldMapCmd = widget.preferences.mapCommandToControl &&
+        !kIsWeb &&
+        (Platform.isMacOS || Platform.isIOS);
     final domCode = physicalKeyToDomCode(
       event.physicalKey,
-      mapCommandToControl: widget.preferences.mapCommandToControl,
+      mapCommandToControl: shouldMapCmd,
     );
-    if (domCode == null) return KeyEventResult.ignored;
+    if (domCode == null) return false;
 
     if (event is KeyDownEvent) {
+      _pressedDomCodes.add(domCode);
       _controller.sendKey(domCode, true);
-      return KeyEventResult.handled;
+      return true;
+    } else if (event is KeyRepeatEvent) {
+      _controller.sendKey(domCode, true);
+      return true;
     } else if (event is KeyUpEvent) {
+      _pressedDomCodes.remove(domCode);
       _controller.sendKey(domCode, false);
-      return KeyEventResult.handled;
+      return true;
     }
-    return KeyEventResult.handled;
+    return false;
   }
 
   void _handlePointerDown(PointerDownEvent e, Size size) {
     _keyboardFocus.requestFocus();
     if (e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.trackpad) {
       _sendNormalizedPointer(e.localPosition, size);
-      final btn = _mouseButtonName(e.buttons);
-      if (btn != null) _controller.sendMouseButton(btn, true);
+      final newlyPressed = e.buttons & ~_pressedMouseButtons;
+      _pressedMouseButtons = e.buttons;
+      for (final btn in _mouseButtonNamesFromMask(newlyPressed)) {
+        _controller.sendMouseButton(btn, true);
+      }
       return;
     }
 
@@ -222,10 +315,18 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   void _handlePointerUp(PointerUpEvent e, Size size) {
     if (e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.trackpad) {
-      // 抬起时根据原按键释放（常见左/右键兜底）
-      _controller.sendMouseButton('left', false);
-      _controller.sendMouseButton('right', false);
-      _controller.sendMouseButton('middle', false);
+      final released = _pressedMouseButtons & ~e.buttons;
+      _pressedMouseButtons = e.buttons;
+      if (released != 0) {
+        for (final btn in _mouseButtonNamesFromMask(released)) {
+          _controller.sendMouseButton(btn, false);
+        }
+      } else {
+        // 兜底释放常见按键，防止平台未更新 bitmask 时按键粘滞
+        _controller.sendMouseButton('left', false);
+        _controller.sendMouseButton('right', false);
+        _controller.sendMouseButton('middle', false);
+      }
       return;
     }
 
@@ -254,84 +355,106 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     }
   }
 
-  String? _mouseButtonName(int buttons) {
-    if ((buttons & kPrimaryMouseButton) != 0) return 'left';
-    if ((buttons & kSecondaryMouseButton) != 0) return 'right';
-    if ((buttons & kMiddleMouseButton) != 0) return 'middle';
-    if ((buttons & kBackMouseButton) != 0) return 'x1';
-    if ((buttons & kForwardMouseButton) != 0) return 'x2';
-    return null;
+  List<String> _mouseButtonNamesFromMask(int mask) {
+    final result = <String>[];
+    if ((mask & kPrimaryMouseButton) != 0) result.add('left');
+    if ((mask & kSecondaryMouseButton) != 0) result.add('right');
+    if ((mask & kMiddleMouseButton) != 0) result.add('middle');
+    if ((mask & kBackMouseButton) != 0) result.add('x1');
+    if ((mask & kForwardMouseButton) != 0) result.add('x2');
+    return result;
+  }
+
+  Future<void> _runWithModal(Future<void> Function() action) async {
+    _releaseAllPressedKeys();
+    _modalOpen = true;
+    await _syncLocalImeState();
+    try {
+      await action();
+    } finally {
+      _modalOpen = false;
+      await _syncLocalImeState();
+      if (mounted) _keyboardFocus.requestFocus();
+    }
   }
 
   Future<void> _openTextInputDialog() async {
-    final textCtrl = TextEditingController();
-    await showCupertinoDialog<void>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('发送文本到远端'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: CupertinoTextField(
-            controller: textCtrl,
-            autofocus: true,
-            placeholder: '支持中文与英文直接上屏',
-            maxLines: 3,
-            minLines: 1,
+    await _runWithModal(() async {
+      final textCtrl = TextEditingController();
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('发送文本到远端'),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: CupertinoTextField(
+              controller: textCtrl,
+              autofocus: true,
+              placeholder: '支持中文与英文直接上屏',
+              maxLines: 3,
+              minLines: 1,
+            ),
           ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () {
+                _controller.sendTextInput(textCtrl.text);
+                Navigator.of(ctx).pop();
+              },
+              child: const Text('发送'),
+            ),
+          ],
         ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () {
-              _controller.sendTextInput(textCtrl.text);
-              Navigator.of(ctx).pop();
-            },
-            child: const Text('发送'),
-          ),
-        ],
-      ),
-    );
-    _keyboardFocus.requestFocus();
+      );
+    });
   }
 
   Future<void> _openDisplayPrivacySheet() async {
-    final viewport = MediaQuery.sizeOf(context);
-    await showCupertinoModalPopup<void>(
-      context: context,
-      builder: (_) => DisplayPrivacySheet(
-        controller: _controller,
-        reduceTransparency: widget.preferences.reduceTransparency,
-        viewportSize: viewport,
-      ),
-    );
-    _keyboardFocus.requestFocus();
+    await _runWithModal(() async {
+      final viewport = MediaQuery.sizeOf(context);
+      await showCupertinoModalPopup<void>(
+        context: context,
+        builder: (_) => DisplayPrivacySheet(
+          controller: _controller,
+          reduceTransparency: widget.preferences.reduceTransparency,
+          viewportSize: viewport,
+        ),
+      );
+    });
   }
 
   Future<void> _openFileTransferSheet() async {
-    await showCupertinoModalPopup<void>(
-      context: context,
-      builder: (_) => FileTransferSheet(
-        controller: _controller,
-        reduceTransparency: widget.preferences.reduceTransparency,
-      ),
-    );
-    _keyboardFocus.requestFocus();
+    await _runWithModal(() async {
+      await showCupertinoModalPopup<void>(
+        context: context,
+        builder: (_) => FileTransferSheet(
+          controller: _controller,
+          reduceTransparency: widget.preferences.reduceTransparency,
+        ),
+      );
+    });
   }
 
   Future<void> _openSessionSettingsSheet() async {
+    await _runWithModal(() async {
+    const modalPadding = 16.0;
+    final innerRadius =
+        AppleTokens.concentricRadius(AppleTokens.radiusModal, modalPadding);
     await showCupertinoModalPopup<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: LiquidGlassSurface(
-            variant: LiquidGlassVariant.regular,
+            variant: LiquidGlassVariant.modal,
             reduceTransparency: widget.preferences.reduceTransparency,
-            padding: const EdgeInsets.all(16),
+            borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+            padding: const EdgeInsets.all(modalPadding),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -403,7 +526,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                                 : TactileButtonVariant.secondary,
                             size: TactileButtonSize.regular,
                             expand: true,
-                            borderRadius: 12,
+                            borderRadius: innerRadius,
                             onPressed: () {
                               _controller.switchDisplay(d.id);
                               Navigator.of(ctx).pop();
@@ -442,14 +565,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                                                 horizontal: 6,
                                                 vertical: 1.5,
                                               ),
-                                              decoration: BoxDecoration(
+                                              decoration:
+                                                  AppleTokens.superellipseDecoration(
+                                                radius: 5,
                                                 color: isSelected
                                                     ? CupertinoColors.white
                                                         .withValues(alpha: 0.18)
                                                     : AppleTokens.accentFill(btnCtx)
                                                         .withValues(alpha: 0.12),
-                                                borderRadius:
-                                                    BorderRadius.circular(5),
                                               ),
                                               child: Text(
                                                 '主屏',
@@ -511,9 +634,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 const SizedBox(height: 14),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
+                  decoration: AppleTokens.superellipseDecoration(
+                    radius: innerRadius,
                     color: AppleTokens.bgCell(ctx),
-                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -584,7 +707,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         ),
       ),
     );
-    _keyboardFocus.requestFocus();
+    });
   }
 
   @override
@@ -596,7 +719,6 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       child: Focus(
         focusNode: _keyboardFocus,
         autofocus: true,
-        onKeyEvent: _handleKeyEvent,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -604,47 +726,60 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             LayoutBuilder(
               builder: (context, constraints) {
                 final size = Size(constraints.maxWidth, constraints.maxHeight);
-                final videoView = Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerHover: (e) {
-                    if (connected && !_viewOnly) {
-                      _sendNormalizedPointer(e.localPosition, size);
+                final hideLocalCursor =
+                    connected && !_viewOnly && _pointerInVideo;
+                final videoView = MouseRegion(
+                  cursor: hideLocalCursor
+                      ? SystemMouseCursors.none
+                      : SystemMouseCursors.basic,
+                  onExit: (_) {
+                    if (_pointerInVideo) {
+                      setState(() => _pointerInVideo = false);
                     }
                   },
-                  onPointerDown: (e) {
-                    if (connected && !_viewOnly) _handlePointerDown(e, size);
-                  },
-                  onPointerMove: (e) {
-                    if (connected && !_viewOnly) _handlePointerMove(e, size);
-                  },
-                  onPointerUp: (e) {
-                    if (connected && !_viewOnly) _handlePointerUp(e, size);
-                  },
-                  onPointerSignal: (signal) {
-                    if (connected && !_viewOnly && signal is PointerScrollEvent) {
-                      _controller.sendMouseWheel(
-                        (-signal.scrollDelta.dx * 2).round(),
-                        (-signal.scrollDelta.dy * 2).round(),
-                      );
-                    }
-                  },
-                  // 原生支持 iPad 妙控键盘触控板 / Magic Trackpad 双指上下左右平滑滚动，
-                  // 同时与外接物理键盘和手指触屏完全并存、互不冲突
-                  onPointerPanZoomUpdate: (e) {
-                    if (connected && !_viewOnly) {
-                      final dx = (e.panDelta.dx * 2.5).round();
-                      final dy = (e.panDelta.dy * 2.5).round();
-                      if (dx != 0 || dy != 0) {
-                        _controller.sendMouseWheel(dx, dy);
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerHover: (e) {
+                      if (connected && !_viewOnly) {
+                        _sendNormalizedPointer(e.localPosition, size);
                       }
-                    }
-                  },
-                  child: _controller.rendererReady
-                      ? RTCVideoView(
-                          _controller.remoteRenderer,
-                          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                        )
-                      : const SizedBox.expand(),
+                    },
+                    onPointerDown: (e) {
+                      if (connected && !_viewOnly) _handlePointerDown(e, size);
+                    },
+                    onPointerMove: (e) {
+                      if (connected && !_viewOnly) _handlePointerMove(e, size);
+                    },
+                    onPointerUp: (e) {
+                      if (connected && !_viewOnly) _handlePointerUp(e, size);
+                    },
+                    onPointerSignal: (signal) {
+                      if (connected && !_viewOnly && signal is PointerScrollEvent) {
+                        _controller.sendMouseWheel(
+                          (-signal.scrollDelta.dx * 2).round(),
+                          (-signal.scrollDelta.dy * 2).round(),
+                        );
+                      }
+                    },
+                    // 原生支持 iPad 妙控键盘触控板 / Magic Trackpad 双指上下左右平滑滚动，
+                    // 同时与外接物理键盘和手指触屏完全并存、互不冲突
+                    onPointerPanZoomUpdate: (e) {
+                      if (connected && !_viewOnly) {
+                        final dx = (e.panDelta.dx * 2.5).round();
+                        final dy = (e.panDelta.dy * 2.5).round();
+                        if (dx != 0 || dy != 0) {
+                          _controller.sendMouseWheel(dx, dy);
+                        }
+                      }
+                    },
+                    child: _controller.rendererReady
+                        ? RTCVideoView(
+                            _controller.remoteRenderer,
+                            objectFit:
+                                RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                          )
+                        : const SizedBox.expand(),
+                  ),
                 );
 
                 // 直触模式下开启双指捏合缩放，方便 iPhone/iPad 精准点击小按钮
@@ -731,13 +866,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Widget _buildStatusOverlay(BuildContext context) {
     final isError = _controller.phase == SessionPhase.error ||
         _controller.phase == SessionPhase.disconnected;
+    const overlayPadding = 18.0;
+    final buttonRadius =
+        AppleTokens.concentricRadius(AppleTokens.radiusModal, overlayPadding);
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 360),
         child: LiquidGlassSurface(
           variant: LiquidGlassVariant.clearOverMedia,
           reduceTransparency: widget.preferences.reduceTransparency,
-          padding: const EdgeInsets.all(24),
+          borderRadius: BorderRadius.circular(AppleTokens.radiusModal),
+          padding: const EdgeInsets.all(overlayPadding),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -779,6 +918,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                     TactileButton(
                       variant: TactileButtonVariant.secondary,
                       size: TactileButtonSize.regular,
+                      borderRadius: buttonRadius,
                       forceDark: true,
                       label: '返回',
                       onPressed: () => Navigator.of(context).pop(),
@@ -787,6 +927,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                     TactileButton(
                       variant: TactileButtonVariant.primary,
                       size: TactileButtonSize.regular,
+                      borderRadius: buttonRadius,
                       forceDark: true,
                       label: '重试连接',
                       onPressed: () => _controller.connect(),
@@ -898,7 +1039,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
               icon: _viewOnly ? CupertinoIcons.eye_fill : CupertinoIcons.eye,
               tooltip: _viewOnly ? '当前为仅观看模式（点击恢复控制）' : '切换为观看模式（防误触）',
               active: _viewOnly,
-              onPressed: () => setState(() => _viewOnly = !_viewOnly),
+              onPressed: () {
+                setState(() {
+                  _viewOnly = !_viewOnly;
+                  if (_viewOnly) {
+                    _pointerInVideo = false;
+                  }
+                });
+                if (_viewOnly) _releaseAllPressedKeys();
+                _syncLocalImeState();
+              },
             ),
             _ToolbarIconButton(
               icon: _controller.audioEnabled
@@ -981,11 +1131,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   }
 
   Widget _buildShortcutTray() {
+    const trayPadding = 8.0;
     return LiquidGlassSurface(
       variant: LiquidGlassVariant.clearOverMedia,
       reduceTransparency: widget.preferences.reduceTransparency,
-      borderRadius: BorderRadius.circular(18),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      borderRadius: BorderRadius.circular(AppleTokens.radiusTray),
+      padding: const EdgeInsets.all(trayPadding),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
@@ -1083,7 +1234,7 @@ class _ToolbarIconButton extends StatelessWidget {
           size: TactileButtonSize.compact,
           forceDark: true,
           active: active,
-          borderRadius: 9,
+          borderRadius: 999,
           leadingIcon: icon,
           onPressed: onPressed,
         ),
@@ -1114,7 +1265,7 @@ class _KeyChip extends StatelessWidget {
         size: TactileButtonSize.compact,
         forceDark: true,
         active: latched,
-        borderRadius: 9,
+        borderRadius: AppleTokens.concentricRadius(AppleTokens.radiusTray, 8),
         label: label,
         onPressed: onTap,
       ),

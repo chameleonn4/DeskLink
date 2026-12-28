@@ -6,13 +6,14 @@ use crate::config::IceServerConfig;
 use crate::display::{enumerate_displays, DisplayInfo};
 use crate::display_control::{AspectMode, DisplayAspectManager};
 use crate::file_transfer::FileTransferManager;
-use crate::input::{handle_input_event, InputEvent};
+use crate::input::{handle_input_event, release_key_code, release_modifier_keys, InputEvent};
 use crate::privacy::{PrivacyPreset, PrivacyShieldManager};
 use anyhow::Result;
 use base64::Engine;
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -57,6 +58,7 @@ pub struct RtcSession {
     privacy: Arc<PrivacyShieldManager>,
     remote_desc_set: AtomicBool,
     pending_ice_candidates: Mutex<Vec<RTCIceCandidateInit>>,
+    pressed_keys: Mutex<HashSet<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,6 +266,7 @@ impl RtcSession {
             privacy: Arc::new(PrivacyShieldManager::new(wallpaper_path)),
             remote_desc_set: AtomicBool::new(false),
             pending_ice_candidates: Mutex::new(Vec::new()),
+            pressed_keys: Mutex::new(HashSet::new()),
         });
 
         let sid_for_ice = session_id.clone();
@@ -454,8 +457,34 @@ impl RtcSession {
         let _ = dc.send_text(payload.to_string()).await;
     }
 
+    async fn release_tracked_keys(&self) {
+        let held: Vec<String> = {
+            let mut guard = self.pressed_keys.lock().await;
+            guard.drain().collect()
+        };
+        for code in held {
+            release_key_code(&code);
+        }
+        release_modifier_keys();
+    }
+
     async fn handle_dc_message(&self, label: &str, text: &str) {
         if let Ok(input_ev) = serde_json::from_str::<InputEvent>(text) {
+            match &input_ev {
+                InputEvent::Key { code, down } => {
+                    let mut guard = self.pressed_keys.lock().await;
+                    if *down {
+                        guard.insert(code.clone());
+                    } else {
+                        guard.remove(code);
+                    }
+                }
+                InputEvent::ReleaseAllKeys => {
+                    self.release_tracked_keys().await;
+                    return;
+                }
+                _ => {}
+            }
             let display = self.active_display.lock().await.clone();
             handle_input_event(input_ev, &display);
             return;
@@ -675,7 +704,7 @@ impl RtcSession {
         let (cap_stop_tx, cap_stop_rx) = watch::channel(false);
         *self.capture_stop_tx.lock().await = Some(cap_stop_tx);
 
-        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(8);
+        let (frame_tx, mut frame_rx) = mpsc::channel::<EncodedFrame>(3);
         let _cap_handle = spawn_capture_pipeline(
             self.ffmpeg_path.clone(),
             settings.clone(),
@@ -688,12 +717,13 @@ impl RtcSession {
         let active_display = Arc::clone(&self.active_display);
         let audio_enabled = Arc::clone(&self.audio_enabled);
         let mut session_stop_rx = self.stop_tx.subscribe();
-        let frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
+        let nominal_frame_duration = Duration::from_secs_f64(1.0 / settings.fps.max(1) as f64);
 
         tokio::spawn(async move {
             let mut frames_in_window: u32 = 0;
             let mut bytes_in_window: usize = 0;
             let mut last_stats_at = Instant::now();
+            let mut last_frame_at: Option<Instant> = None;
             let mut encoder_name: String;
 
             loop {
@@ -707,6 +737,15 @@ impl RtcSession {
                         let Some(frame) = maybe_frame else { break; };
                         let frame_len = frame.data.len();
                         encoder_name = frame.encoder_name;
+                        let now = Instant::now();
+                        // 按真实挂钟帧间隔写入 RTP 时间戳，杜绝抖动缓冲膨胀导致的延迟拖影
+                        let frame_duration = match last_frame_at {
+                            Some(prev) => now
+                                .saturating_duration_since(prev)
+                                .clamp(Duration::from_millis(2), Duration::from_millis(120)),
+                            None => nominal_frame_duration,
+                        };
+                        last_frame_at = Some(now);
                         let sample = Sample {
                             data: frame.data,
                             duration: frame_duration,
@@ -751,8 +790,9 @@ impl RtcSession {
         });
     }
 
-    /// 退出远控 / 断线时的铁律清理：无条件撤下隐私屏保、解除本地键鼠锁定并恢复原始分辨率！
+    /// 退出远控 / 断线时的铁律清理：无条件释放残留按键、撤下隐私屏保、解除本地键鼠锁定并恢复原始分辨率！
     pub async fn shutdown(&self) {
+        self.release_tracked_keys().await;
         self.privacy.disable_and_restore();
         self.aspect_manager.lock().await.restore();
         let _ = self.stop_tx.send(true);

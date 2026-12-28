@@ -7,6 +7,7 @@ import 'package:desklink_client/main.dart';
 import 'package:desklink_client/models/account_models.dart';
 import 'package:desklink_client/models/host_profile.dart';
 import 'package:desklink_client/services/account_discovery_service.dart';
+import 'package:desklink_client/services/app_update_service.dart';
 import 'package:desklink_client/services/device_identity_service.dart';
 import 'package:desklink_client/services/key_mapper.dart';
 import 'package:desklink_client/services/storage_service.dart';
@@ -322,5 +323,119 @@ void main() {
     expect(snap.loggedIn, isTrue);
     expect(snap.selfIp, '100.80.10.2');
     expect(snap.onlinePeerIps, ['100.80.10.1']);
+  });
+
+  test('同心递进圆角公式 r = R - p 与超椭圆装饰器验证', () {
+    expect(AppleTokens.concentricRadius(32, 16), 16);
+    expect(AppleTokens.concentricRadius(16, 8), 8);
+    expect(AppleTokens.concentricRadius(AppleTokens.radiusModal, 16), 12);
+    expect(AppleTokens.concentricRadius(AppleTokens.radiusSidebar, 12), 12);
+    expect(AppleTokens.concentricRadius(AppleTokens.radiusPopup, 6), 10);
+    expect(AppleTokens.concentricRadius(AppleTokens.radiusTray, 8), 10);
+    // 过小内缩应自动收敛至下限 minRadius，防止退化为负值或直角
+    expect(AppleTokens.concentricRadius(10, 12), 4);
+
+    final deco = AppleTokens.superellipseDecoration(radius: 16);
+    expect(deco.shape, isA<RoundedSuperellipseBorder>());
+  });
+
+  testWidgets('LiquidGlassSurface 使用原生 ClipRSuperellipse 连续圆角裁剪并支持全部三档六层光学材质',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: Column(
+            children: [
+              LiquidGlassSurface(
+                variant: LiquidGlassVariant.regular,
+                padding: EdgeInsets.all(16),
+                child: Text('超椭圆侧边栏'),
+              ),
+              LiquidGlassSurface(
+                variant: LiquidGlassVariant.modal,
+                padding: EdgeInsets.all(16),
+                child: Text('超椭圆弹窗'),
+              ),
+              LiquidGlassSurface(
+                variant: LiquidGlassVariant.clearOverMedia,
+                padding: EdgeInsets.all(12),
+                child: Text('超椭圆媒体浮层'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(ClipRSuperellipse), findsNWidgets(3));
+    expect(find.byType(ClipRRect), findsNothing);
+    expect(find.text('超椭圆侧边栏'), findsOneWidget);
+    expect(find.text('超椭圆弹窗'), findsOneWidget);
+    expect(find.text('超椭圆媒体浮层'), findsOneWidget);
+  });
+
+  test('六层液态玻璃参数规范：亮度阈值 0.5 自动切换文字着色 + 饱和度亮度颜色矩阵验证', () {
+    // 背景亮度 < 0.5 切换浅色白字；>= 0.5 切换深色墨黑字
+    expect(AppleTokens.resolveGlassInk(0.29), const Color(0xFFFFFFFF));
+    expect(AppleTokens.resolveGlassInk(0.68), const Color(0xDB000000));
+
+    final lightSpec = LiquidGlassSpec.resolve(
+      variant: LiquidGlassVariant.regular,
+      isDark: false,
+    );
+    expect(lightSpec.saturation, 1.80);
+    expect(lightSpec.brightness, 1.06);
+    expect(lightSpec.rimWidth, 44.0);
+    expect(lightSpec.dispersion, 0.15);
+
+    final darkSpec = LiquidGlassSpec.resolve(
+      variant: LiquidGlassVariant.regular,
+      isDark: true,
+    );
+    expect(darkSpec.saturation, 1.60);
+    expect(darkSpec.brightness, lessThan(1.0));
+
+    // 饱和度 1.0 + 亮度 1.0 应精确退化为单位颜色矩阵
+    final identity = AppleTokens.buildSaturationBrightnessMatrix(
+      saturation: 1.0,
+      brightness: 1.0,
+    );
+    expect(identity.length, 20);
+    expect(identity[0], closeTo(1.0, 1e-6));
+    expect(identity[6], closeTo(1.0, 1e-6));
+    expect(identity[12], closeTo(1.0, 1e-6));
+    expect(identity[18], 1.0);
+  });
+
+  test('应用内更新：语义化版本比较与 GitHub Release 安装包解析验证', () {
+    expect(compareSemver('v1.2.1', '1.2.0'), greaterThan(0));
+    expect(compareSemver('v1.10.0', 'v1.2.9'), greaterThan(0));
+    expect(compareSemver('v1.2.0', '1.2.0+1'), 0);
+    expect(compareSemver('v1.1.0', '1.2.0'), lessThan(0));
+
+    final sample = <String, dynamic>{
+      'tag_name': 'v1.2.1',
+      'name': 'DeskLink v1.2.1',
+      'body': '- 优化键盘与单光标体验',
+      'html_url': 'https://github.com/chameleonn4/DeskLink/releases/tag/v1.2.1',
+      'assets': [
+        {
+          'name': 'DeskLink-v1.2.1-Windows-x64-Portable.zip',
+          'browser_download_url': 'https://example.com/portable.zip',
+          'size': 66000000,
+        },
+        {
+          'name': 'DeskLink-v1.2.1-Windows-x64-Setup.exe',
+          'browser_download_url': 'https://example.com/setup.exe',
+          'size': 49600000,
+        },
+      ],
+    };
+    final info = ReleaseUpdateInfo.fromGitHubJson(sample);
+    expect(info, isNotNull);
+    expect(info!.version, '1.2.1');
+    expect(info.hasWindowsSetup, isTrue);
+    expect(info.setupAssetName, 'DeskLink-v1.2.1-Windows-x64-Setup.exe');
+    expect(info.setupDownloadUrl, 'https://example.com/setup.exe');
+    expect(info.formattedSize, '47.3 MB');
   });
 }
