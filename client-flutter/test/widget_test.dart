@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -437,5 +439,78 @@ void main() {
     expect(info.setupAssetName, 'DeskLink-v1.2.1-Windows-x64-Setup.exe');
     expect(info.setupDownloadUrl, 'https://example.com/setup.exe');
     expect(info.formattedSize, '47.3 MB');
+  });
+
+  test('智能增量更新：SHA-256 本地文件比对跳过未变动大文件并仅拉取变更模块', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('desklink_delta_test_');
+    try {
+      final ffmpegBytes = utf8.encode('fake-ffmpeg-binary-unchanged');
+      final oldAppBytes = utf8.encode('old-app-so-v124');
+      final newAppBytes = utf8.encode('new-app-so-v125-updated');
+
+      await File('${tmpDir.path}${Platform.pathSeparator}ffmpeg.exe')
+          .writeAsBytes(ffmpegBytes);
+      final dataDir = Directory('${tmpDir.path}${Platform.pathSeparator}data');
+      await dataDir.create(recursive: true);
+      await File('${dataDir.path}${Platform.pathSeparator}app.so')
+          .writeAsBytes(oldAppBytes);
+
+      final manifestMap = <String, dynamic>{
+        'schemaVersion': 1,
+        'version': '1.2.5',
+        'modules': {
+          'app-core': {
+            'label': '客户端核心界面与逻辑',
+            'assetName': 'delta-app-core.zip',
+            'size': 2200000,
+            'sha256': 'aaa',
+          },
+          'ffmpeg-bin': {
+            'label': 'FFmpeg 音视频硬件编码组件',
+            'assetName': 'delta-ffmpeg.zip',
+            'size': 31000000,
+            'sha256': 'bbb',
+          },
+        },
+        'files': [
+          {
+            'path': 'ffmpeg.exe',
+            'size': ffmpegBytes.length,
+            'sha256': sha256.convert(ffmpegBytes).toString(),
+            'module': 'ffmpeg-bin',
+          },
+          {
+            'path': 'data/app.so',
+            'size': newAppBytes.length,
+            'sha256': sha256.convert(newAppBytes).toString(),
+            'module': 'app-core',
+          },
+        ],
+      };
+
+      final manifest = DeltaManifest.parseJson(
+        manifestMap,
+        assetUrls: const {
+          'delta-app-core.zip': 'https://example.com/delta-app-core.zip',
+          'delta-ffmpeg.zip': 'https://example.com/delta-ffmpeg.zip',
+        },
+      );
+      expect(manifest, isNotNull);
+
+      final plan = await computeDeltaPlanForDirectory(
+        manifest: manifest!,
+        installDir: tmpDir,
+        fullSetupBytes: 49600000,
+      );
+      expect(plan.isIncremental, isTrue);
+      expect(plan.unchangedFileCount, 1);
+      expect(plan.changedFiles.length, 1);
+      expect(plan.changedFiles.first.path, 'data/app.so');
+      expect(plan.modulesToDownload.map((m) => m.id).toList(), ['app-core']);
+      expect(plan.downloadBytes, 2200000);
+      expect(plan.savedPercent, greaterThanOrEqualTo(90));
+    } finally {
+      await tmpDir.delete(recursive: true);
+    }
   });
 }

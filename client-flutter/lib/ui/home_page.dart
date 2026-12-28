@@ -2115,9 +2115,12 @@ class _HomePageState extends State<HomePage> {
         return '正在检查 GitHub 最新版本...';
       case UpdatePhase.available:
         final rel = _updateService.latestRelease;
-        return rel != null
-            ? '发现新版本 v${rel.version}（${rel.formattedSize.isNotEmpty ? rel.formattedSize : '可立即更新'}）'
-            : '发现新版本';
+        final delta = _updateService.deltaPlan;
+        if (rel == null) return '发现新版本';
+        if (_updateService.canUseDeltaUpdate && delta != null) {
+          return '发现新版本 v${rel.version}（智能增量仅 ${delta.formattedDownloadSize}，省 ${delta.savedPercent}%）';
+        }
+        return '发现新版本 v${rel.version}（${rel.formattedSize.isNotEmpty ? rel.formattedSize : '可立即更新'}）';
       case UpdatePhase.downloading:
         final pct = (_updateService.downloadProgress * 100).round();
         return '正在下载新版本安装包（$pct%）...';
@@ -2202,7 +2205,10 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '发现新版本 v${latest.version} · 立即更新',
+                    _updateService.canUseDeltaUpdate &&
+                            _updateService.deltaPlan != null
+                        ? '新版本 v${latest.version} · 增量 ${_updateService.deltaPlan!.formattedDownloadSize}'
+                        : '发现新版本 v${latest.version} · 立即更新',
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -2290,13 +2296,14 @@ class _HomePageState extends State<HomePage> {
             modalPadding,
           );
           final rel = _updateService.latestRelease;
+          final delta = _updateService.deltaPlan;
+          final useDelta = _updateService.canUseDeltaUpdate && delta != null;
           final phase = _updateService.phase;
           final hasUpdate = _updateService.hasUpdate && rel != null;
           final pct = (_updateService.downloadProgress * 100).round();
-          final dlMb = (_updateService.downloadedBytes / (1024 * 1024))
-              .toStringAsFixed(1);
-          final totalMb = _updateService.totalBytes > 0
-              ? (_updateService.totalBytes / (1024 * 1024)).toStringAsFixed(1)
+          final dlSize = formatBytesMb(_updateService.downloadedBytes);
+          final totalSize = _updateService.totalBytes > 0
+              ? formatBytesMb(_updateService.totalBytes)
               : '--';
 
           return SafeArea(
@@ -2370,21 +2377,50 @@ class _HomePageState extends State<HomePage> {
                                     color: labelColor,
                                   ),
                                 ),
-                                if (hasUpdate && rel.formattedSize.isNotEmpty)
+                                if (hasUpdate)
                                   Text(
-                                    rel.formattedSize,
+                                    useDelta
+                                        ? '增量 ${delta.formattedDownloadSize}'
+                                        : (_updateService.analyzingDelta
+                                            ? '正在比对本地差异...'
+                                            : rel.formattedSize),
                                     style: TextStyle(
                                       fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: subColor,
+                                      fontWeight: FontWeight.w600,
+                                      color: useDelta
+                                          ? AppleTokens.green(ctx)
+                                          : subColor,
                                     ),
                                   ),
                               ],
                             ),
+                            if (hasUpdate && useDelta) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                decoration: AppleTokens.superellipseDecoration(
+                                  radius: 8,
+                                  color: AppleTokens.green(ctx)
+                                      .withValues(alpha: 0.14),
+                                ),
+                                child: Text(
+                                  '智能增量更新：仅 ${delta.changedFiles.length} 个文件有变动（复用本地 ${delta.unchangedFileCount} 个未变动文件），仅需下载 ${delta.formattedDownloadSize}，相比完整包节省 ${delta.formattedSavedSize}（${delta.savedPercent}%）！\n更新模块：${delta.modulesToDownload.map((m) => m.label).join('、')}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.45,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppleTokens.green(ctx),
+                                  ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 6),
                             Text(
                               hasUpdate
-                                  ? '无需先卸载旧版，点击更新后将自动静默覆盖升级，完整保留账号与全部设置，完成后自动重启 DeskLink。'
+                                  ? '无需先卸载旧版，点击更新后仅覆盖差异文件，完整保留账号与全部设置，完成后自动重启 DeskLink。'
                                   : _updateStatusSummary(),
                               style: TextStyle(
                                 fontSize: 12.5,
@@ -2433,9 +2469,11 @@ class _HomePageState extends State<HomePage> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              phase == UpdatePhase.installing
-                                  ? '下载完成，正在启动自动覆盖安装...'
-                                  : '正在下载更新安装包...',
+                              _updateService.statusDetail.isNotEmpty
+                                  ? _updateService.statusDetail
+                                  : (phase == UpdatePhase.installing
+                                      ? '下载完成，正在启动自动覆盖安装...'
+                                      : '正在下载更新...'),
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -2445,7 +2483,7 @@ class _HomePageState extends State<HomePage> {
                             Text(
                               phase == UpdatePhase.installing
                                   ? '100%'
-                                  : '$dlMb / $totalMb MB ($pct%)',
+                                  : '$dlSize / $totalSize ($pct%)',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 color: subColor,
@@ -2500,8 +2538,21 @@ class _HomePageState extends State<HomePage> {
                               variant: TactileButtonVariant.secondary,
                               size: TactileButtonSize.regular,
                               borderRadius: innerRadius,
-                              label: '稍后',
-                              onPressed: () => Navigator.of(ctx).pop(),
+                              label: (phase == UpdatePhase.error &&
+                                      Platform.isWindows &&
+                                      rel.hasWindowsSetup)
+                                  ? '改用完整包'
+                                  : '稍后',
+                              onPressed: () {
+                                if (phase == UpdatePhase.error &&
+                                    Platform.isWindows &&
+                                    rel.hasWindowsSetup) {
+                                  _updateService
+                                      .downloadAndInstallWindowsUpdate();
+                                } else {
+                                  Navigator.of(ctx).pop();
+                                }
+                              },
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -2510,16 +2561,19 @@ class _HomePageState extends State<HomePage> {
                                 size: TactileButtonSize.regular,
                                 expand: true,
                                 borderRadius: innerRadius,
-                                label: Platform.isWindows && rel.hasWindowsSetup
-                                    ? '一键下载并覆盖更新'
+                                label: Platform.isWindows &&
+                                        (useDelta || rel.hasWindowsSetup)
+                                    ? (useDelta
+                                        ? '一键增量更新 (${delta.formattedDownloadSize})'
+                                        : '一键下载并覆盖更新')
                                     : '前往 GitHub 查看更新',
                                 onPressed: phase == UpdatePhase.installing
                                     ? null
                                     : () {
                                         if (Platform.isWindows &&
-                                            rel.hasWindowsSetup) {
+                                            (useDelta || rel.hasWindowsSetup)) {
                                           _updateService
-                                              .downloadAndInstallWindowsUpdate();
+                                              .startRecommendedWindowsUpdate();
                                         } else {
                                           _updateService
                                               .openReleasePageInBrowser();

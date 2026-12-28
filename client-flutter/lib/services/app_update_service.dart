@@ -2,12 +2,211 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 当前客户端语义化版本号（与 GitHub Release Tag 对应）
-const String kAppVersion = '1.2.4';
+const String kAppVersion = '1.2.5';
 const String kGitHubRepo = 'chameleonn4/DeskLink';
+
+/// 单个增量模块元数据（对应 Release 中的 delta-*.zip）
+class DeltaModuleInfo {
+  const DeltaModuleInfo({
+    required this.id,
+    required this.label,
+    required this.assetName,
+    required this.size,
+    required this.sha256,
+    this.downloadUrl = '',
+  });
+
+  final String id;
+  final String label;
+  final String assetName;
+  final int size;
+  final String sha256;
+  final String downloadUrl;
+
+  DeltaModuleInfo withDownloadUrl(String url) => DeltaModuleInfo(
+        id: id,
+        label: label,
+        assetName: assetName,
+        size: size,
+        sha256: sha256,
+        downloadUrl: url,
+      );
+}
+
+/// 单个安装文件的 SHA-256 校验项
+class DeltaFileEntry {
+  const DeltaFileEntry({
+    required this.path,
+    required this.size,
+    required this.sha256,
+    required this.module,
+  });
+
+  final String path;
+  final int size;
+  final String sha256;
+  final String module;
+}
+
+/// 远端增量更新清单（delta-manifest.json）
+class DeltaManifest {
+  const DeltaManifest({
+    required this.version,
+    required this.modules,
+    required this.files,
+  });
+
+  final String version;
+  final Map<String, DeltaModuleInfo> modules;
+  final List<DeltaFileEntry> files;
+
+  static DeltaManifest? parseJson(
+    Map<String, dynamic> map, {
+    Map<String, String> assetUrls = const {},
+  }) {
+    final version = normalizeVersion(map['version'] as String? ?? '');
+    if (version.isEmpty) return null;
+
+    final rawModules = map['modules'] as Map<String, dynamic>?;
+    final rawFiles = map['files'] as List<dynamic>?;
+    if (rawModules == null || rawFiles == null || rawFiles.isEmpty) {
+      return null;
+    }
+
+    final modules = <String, DeltaModuleInfo>{};
+    for (final entry in rawModules.entries) {
+      final m = entry.value;
+      if (m is! Map<String, dynamic>) continue;
+      final assetName = (m['assetName'] as String? ?? '').trim();
+      if (assetName.isEmpty) continue;
+      modules[entry.key] = DeltaModuleInfo(
+        id: entry.key,
+        label: (m['label'] as String? ?? entry.key).trim(),
+        assetName: assetName,
+        size: (m['size'] as num?)?.toInt() ?? 0,
+        sha256: (m['sha256'] as String? ?? '').trim().toLowerCase(),
+        downloadUrl: assetUrls[assetName] ?? '',
+      );
+    }
+
+    final files = <DeltaFileEntry>[];
+    for (final raw in rawFiles) {
+      if (raw is! Map<String, dynamic>) continue;
+      final p = (raw['path'] as String? ?? '').trim().replaceAll('\\', '/');
+      final mod = (raw['module'] as String? ?? '').trim();
+      final hash = (raw['sha256'] as String? ?? '').trim().toLowerCase();
+      if (p.isEmpty || mod.isEmpty || hash.isEmpty) continue;
+      files.add(DeltaFileEntry(
+        path: p,
+        size: (raw['size'] as num?)?.toInt() ?? 0,
+        sha256: hash,
+        module: mod,
+      ));
+    }
+
+    if (modules.isEmpty || files.isEmpty) return null;
+    return DeltaManifest(version: version, modules: modules, files: files);
+  }
+}
+
+/// 本地目录与远端清单比对后的精准增量更新计划
+class DeltaUpdatePlan {
+  const DeltaUpdatePlan({
+    required this.version,
+    required this.changedFiles,
+    required this.unchangedFileCount,
+    required this.modulesToDownload,
+    required this.downloadBytes,
+    required this.fullSetupBytes,
+  });
+
+  final String version;
+  final List<DeltaFileEntry> changedFiles;
+  final int unchangedFileCount;
+  final List<DeltaModuleInfo> modulesToDownload;
+  final int downloadBytes;
+  final int fullSetupBytes;
+
+  bool get isIncremental =>
+      changedFiles.isNotEmpty &&
+      modulesToDownload.isNotEmpty &&
+      modulesToDownload.every((m) => m.downloadUrl.isNotEmpty) &&
+      (fullSetupBytes <= 0 || downloadBytes < (fullSetupBytes * 0.85));
+
+  int get savedBytes =>
+      fullSetupBytes > downloadBytes ? (fullSetupBytes - downloadBytes) : 0;
+
+  int get savedPercent => fullSetupBytes > 0 && savedBytes > 0
+      ? ((savedBytes / fullSetupBytes) * 100).round().clamp(1, 99)
+      : 0;
+
+  String get formattedDownloadSize => formatBytesMb(downloadBytes);
+  String get formattedSavedSize => formatBytesMb(savedBytes);
+}
+
+String formatBytesMb(int bytes) {
+  if (bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+}
+
+/// 逐文件比对本地目录与远端清单（先比对文件大小，大小相同再流式计算 SHA-256），得出最小增量下载集合
+Future<DeltaUpdatePlan> computeDeltaPlanForDirectory({
+  required DeltaManifest manifest,
+  required Directory installDir,
+  int fullSetupBytes = 0,
+}) async {
+  final changed = <DeltaFileEntry>[];
+  var unchangedCount = 0;
+
+  for (final entry in manifest.files) {
+    final localPath =
+        '${installDir.path}${Platform.pathSeparator}${entry.path.replaceAll('/', Platform.pathSeparator)}';
+    final localFile = File(localPath);
+    if (!await localFile.exists()) {
+      changed.add(entry);
+      continue;
+    }
+    final localLen = await localFile.length();
+    if (localLen != entry.size) {
+      changed.add(entry);
+      continue;
+    }
+    final digest = await sha256.bind(localFile.openRead()).first;
+    if (digest.toString().toLowerCase() != entry.sha256) {
+      changed.add(entry);
+    } else {
+      unchangedCount++;
+    }
+  }
+
+  final neededIds = <String>{for (final f in changed) f.module};
+  final neededModules = <DeltaModuleInfo>[];
+  var totalDownload = 0;
+  for (final id in neededIds) {
+    final mod = manifest.modules[id];
+    if (mod != null) {
+      neededModules.add(mod);
+      totalDownload += mod.size;
+    }
+  }
+
+  return DeltaUpdatePlan(
+    version: manifest.version,
+    changedFiles: changed,
+    unchangedFileCount: unchangedCount,
+    modulesToDownload: neededModules,
+    downloadBytes: totalDownload,
+    fullSetupBytes: fullSetupBytes,
+  );
+}
 
 /// GitHub Release 更新元数据
 class ReleaseUpdateInfo {
@@ -20,6 +219,8 @@ class ReleaseUpdateInfo {
     this.setupAssetName = '',
     this.setupDownloadUrl = '',
     this.setupSizeBytes = 0,
+    this.deltaManifestUrl = '',
+    this.assetDownloadUrls = const {},
     this.publishedAt = '',
   });
 
@@ -31,14 +232,16 @@ class ReleaseUpdateInfo {
   final String setupAssetName;
   final String setupDownloadUrl;
   final int setupSizeBytes;
+  final String deltaManifestUrl;
+  final Map<String, String> assetDownloadUrls;
   final String publishedAt;
 
   bool get hasWindowsSetup => setupDownloadUrl.isNotEmpty;
+  bool get hasDeltaManifest => deltaManifestUrl.isNotEmpty;
 
   String get formattedSize {
     if (setupSizeBytes <= 0) return '';
-    final mb = setupSizeBytes / (1024 * 1024);
-    return '${mb.toStringAsFixed(1)} MB';
+    return formatBytesMb(setupSizeBytes);
   }
 
   static ReleaseUpdateInfo? fromGitHubJson(Map<String, dynamic> map) {
@@ -50,17 +253,24 @@ class ReleaseUpdateInfo {
     String assetName = '';
     String downloadUrl = '';
     int sizeBytes = 0;
+    String manifestUrl = '';
+    final assetUrls = <String, String>{};
 
     final assets = map['assets'] as List<dynamic>? ?? const [];
     for (final raw in assets) {
       if (raw is! Map<String, dynamic>) continue;
       final name = (raw['name'] as String? ?? '').trim();
+      final url = (raw['browser_download_url'] as String? ?? '').trim();
+      if (name.isEmpty || url.isEmpty) continue;
+      assetUrls[name] = url;
+
       final lower = name.toLowerCase();
-      if (lower.endsWith('setup.exe') && lower.contains('windows')) {
+      if (lower == 'delta-manifest.json') {
+        manifestUrl = url;
+      } else if (lower.endsWith('setup.exe') && lower.contains('windows')) {
         assetName = name;
-        downloadUrl = (raw['browser_download_url'] as String? ?? '').trim();
+        downloadUrl = url;
         sizeBytes = (raw['size'] as num?)?.toInt() ?? 0;
-        break;
       }
     }
 
@@ -75,6 +285,8 @@ class ReleaseUpdateInfo {
       setupAssetName: assetName,
       setupDownloadUrl: downloadUrl,
       setupSizeBytes: sizeBytes,
+      deltaManifestUrl: manifestUrl,
+      assetDownloadUrls: assetUrls,
       publishedAt: (map['published_at'] as String? ?? '').trim(),
     );
   }
@@ -122,10 +334,10 @@ int compareSemver(String a, String b) {
   return 0;
 }
 
-/// DeskLink 应用内自动更新服务：
+/// DeskLink 应用内自动更新服务（支持文件级 SHA-256 智能增量更新 + 完整安装包自动兜底）：
 /// 1) 自动/手动查询 GitHub Releases 最新版本；
-/// 2) 检测到新版本后通过右上角浮层推送提醒；
-/// 3) Windows 支持应用内实时进度下载 Setup.exe 并静默覆盖升级（无需先卸载、不丢配置、装完自动重启）。
+/// 2) 若发布包携带 delta-manifest.json，自动比对本地安装目录文件 SHA-256，仅下载有变化的模块（通常仅 2~6 MB）；
+/// 3) 免卸载覆盖更新已变更文件并自动重启新版，完整保留账号与全部设置。
 class AppUpdateService extends ChangeNotifier {
   static const MethodChannel _windowChannel =
       MethodChannel('com.desklink/window_tray');
@@ -136,6 +348,12 @@ class AppUpdateService extends ChangeNotifier {
   ReleaseUpdateInfo? _latestRelease;
   ReleaseUpdateInfo? get latestRelease => _latestRelease;
 
+  DeltaUpdatePlan? _deltaPlan;
+  DeltaUpdatePlan? get deltaPlan => _deltaPlan;
+
+  bool _analyzingDelta = false;
+  bool get analyzingDelta => _analyzingDelta;
+
   double _downloadProgress = 0;
   double get downloadProgress => _downloadProgress;
 
@@ -144,6 +362,9 @@ class AppUpdateService extends ChangeNotifier {
 
   int _totalBytes = 0;
   int get totalBytes => _totalBytes;
+
+  String _statusDetail = '';
+  String get statusDetail => _statusDetail;
 
   String? _errorMessage;
   String? get errorMessage => _errorMessage;
@@ -157,6 +378,12 @@ class AppUpdateService extends ChangeNotifier {
   bool get hasUpdate =>
       _latestRelease != null &&
       compareSemver(_latestRelease!.version, kAppVersion) > 0;
+
+  bool get canUseDeltaUpdate =>
+      Platform.isWindows &&
+      hasUpdate &&
+      _deltaPlan != null &&
+      _deltaPlan!.isIncremental;
 
   bool get isBusy =>
       _phase == UpdatePhase.checking ||
@@ -232,7 +459,6 @@ class AppUpdateService extends ChangeNotifier {
             raw = raw.replaceFirst(RegExp(r'^https?://'), '');
           }
           if (raw.contains('=')) {
-            // 处理 "http=127.0.0.1:7897;https=127.0.0.1:7897" 格式
             for (final seg in raw.split(';')) {
               if (seg.toLowerCase().startsWith('https=')) {
                 return seg.substring(6).trim();
@@ -298,14 +524,21 @@ class AppUpdateService extends ChangeNotifier {
       }
 
       _latestRelease = info;
+      _deltaPlan = null;
       if (compareSemver(info.version, kAppVersion) > 0) {
         _dismissedBanner = false;
         _phase = UpdatePhase.available;
+        _errorMessage = null;
+        _safeNotify();
+        // 异步拉取 delta-manifest.json 并比对本地文件差异，算出最小增量包大小
+        if (Platform.isWindows && info.hasDeltaManifest) {
+          unawaited(_prepareDeltaPlan(info));
+        }
       } else {
         _phase = UpdatePhase.upToDate;
+        _errorMessage = null;
+        _safeNotify();
       }
-      _errorMessage = null;
-      _safeNotify();
     } catch (e) {
       if (!silent) {
         _phase = UpdatePhase.error;
@@ -317,6 +550,44 @@ class AppUpdateService extends ChangeNotifier {
     }
   }
 
+  Future<void> _prepareDeltaPlan(ReleaseUpdateInfo release) async {
+    if (_disposed || !release.hasDeltaManifest) return;
+    _analyzingDelta = true;
+    _safeNotify();
+
+    HttpClient? client;
+    try {
+      client = await _createHttpClient(timeout: const Duration(seconds: 12));
+      final req = await client.getUrl(Uri.parse(release.deltaManifestUrl));
+      req.headers.set('User-Agent', 'DeskLink/$kAppVersion');
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return;
+      final raw = await res.transform(utf8.decoder).join();
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      final manifest = DeltaManifest.parseJson(
+        decoded,
+        assetUrls: release.assetDownloadUrls,
+      );
+      if (manifest == null) return;
+
+      final installDir = File(Platform.resolvedExecutable).parent;
+      final plan = await computeDeltaPlanForDirectory(
+        manifest: manifest,
+        installDir: installDir,
+        fullSetupBytes: release.setupSizeBytes,
+      );
+      if (!_disposed && _latestRelease?.version == release.version) {
+        _deltaPlan = plan;
+      }
+    } catch (_) {
+      // 增量分析失败时静默降级为完整 Setup.exe 升级，不影响主更新流程
+    } finally {
+      client?.close(force: true);
+      _analyzingDelta = false;
+      _safeNotify();
+    }
+  }
+
   void cancelDownload() {
     if (_phase != UpdatePhase.downloading) return;
     _downloadCancelled = true;
@@ -325,11 +596,287 @@ class AppUpdateService extends ChangeNotifier {
     _phase = hasUpdate ? UpdatePhase.available : UpdatePhase.idle;
     _downloadProgress = 0;
     _downloadedBytes = 0;
+    _statusDetail = '';
     _errorMessage = '已取消下载';
     _safeNotify();
   }
 
-  /// Windows 一键下载安装包并静默覆盖升级（无需手动卸载、保留全部配置并自动重启新版）
+  /// 智能入口：优先走文件级 SHA-256 增量更新（仅下变更模块，通常 2~6 MB），否则自动回退完整 Setup.exe 静默升级
+  Future<void> startRecommendedWindowsUpdate() async {
+    if (canUseDeltaUpdate) {
+      await downloadAndInstallDeltaUpdate();
+    } else {
+      await downloadAndInstallWindowsUpdate();
+    }
+  }
+
+  /// 增量更新：仅下载变更的 delta-*.zip 模块，校验 SHA-256 后仅覆盖差异文件并自动重启
+  Future<void> downloadAndInstallDeltaUpdate() async {
+    final plan = _deltaPlan;
+    final release = _latestRelease;
+    if (_disposed ||
+        !Platform.isWindows ||
+        plan == null ||
+        release == null ||
+        !plan.isIncremental) {
+      return downloadAndInstallWindowsUpdate();
+    }
+
+    _downloadCancelled = false;
+    _phase = UpdatePhase.downloading;
+    _downloadProgress = 0;
+    _downloadedBytes = 0;
+    _totalBytes = plan.downloadBytes;
+    _statusDetail = '正在下载变更模块...';
+    _errorMessage = null;
+    _safeNotify();
+
+    final tempRoot = Platform.environment['TEMP'] ?? Directory.systemTemp.path;
+    final updateDir = Directory(
+      '$tempRoot${Platform.pathSeparator}DeskLink-Delta-${release.version}',
+    );
+    if (updateDir.existsSync()) {
+      try {
+        updateDir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+    updateDir.createSync(recursive: true);
+
+    HttpClient? client;
+    try {
+      client = await _createHttpClient(timeout: const Duration(seconds: 20));
+      _activeDownloadClient = client;
+
+      final downloadedZipPaths = <String>[];
+      var completedBytes = 0;
+
+      for (var idx = 0; idx < plan.modulesToDownload.length; idx++) {
+        final mod = plan.modulesToDownload[idx];
+        _statusDetail =
+            '正在下载 ${mod.label} (${idx + 1}/${plan.modulesToDownload.length})...';
+        _safeNotify();
+
+        final zipFile =
+            File('${updateDir.path}${Platform.pathSeparator}${mod.assetName}');
+        final partFile = File('${zipFile.path}.part');
+
+        final req = await client.getUrl(Uri.parse(mod.downloadUrl));
+        req.headers.set('User-Agent', 'DeskLink/$kAppVersion');
+        final res = await req.close().timeout(const Duration(seconds: 25));
+        if (res.statusCode != 200) {
+          throw HttpException('下载 ${mod.assetName} 返回 HTTP ${res.statusCode}');
+        }
+
+        final outSink = partFile.openWrite();
+        var fileBytes = 0;
+        var lastNotifyMs = 0;
+        try {
+          await for (final chunk in res) {
+            if (_downloadCancelled || _disposed) {
+              await outSink.close();
+              if (partFile.existsSync()) partFile.deleteSync();
+              return;
+            }
+            outSink.add(chunk);
+            fileBytes += chunk.length;
+            _downloadedBytes = completedBytes + fileBytes;
+            if (_totalBytes > 0) {
+              _downloadProgress =
+                  (_downloadedBytes / _totalBytes).clamp(0.0, 1.0);
+            }
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (now - lastNotifyMs >= 100) {
+              lastNotifyMs = now;
+              _safeNotify();
+            }
+          }
+          await outSink.flush();
+          await outSink.close();
+        } catch (_) {
+          try {
+            await outSink.close();
+          } catch (_) {}
+          rethrow;
+        }
+
+        // 校验增量模块包 SHA-256 完整性
+        if (mod.sha256.isNotEmpty) {
+          final actualHash =
+              (await sha256.bind(partFile.openRead()).first).toString();
+          if (actualHash.toLowerCase() != mod.sha256.toLowerCase()) {
+            throw FileSystemException('增量包 ${mod.assetName} SHA-256 校验失败');
+          }
+        }
+
+        await partFile.rename(zipFile.path);
+        downloadedZipPaths.add(zipFile.path);
+        completedBytes += fileBytes;
+      }
+
+      _downloadProgress = 1.0;
+      _phase = UpdatePhase.installing;
+      _statusDetail = '校验通过，正在应用增量文件并重启...';
+      _safeNotify();
+
+      final installDir = File(Platform.resolvedExecutable).parent;
+      final needsAdmin = !_isDirectoryWritable(installDir);
+
+      final changedFilesJsonPath =
+          '${updateDir.path}${Platform.pathSeparator}changed_files.json';
+      await File(changedFilesJsonPath).writeAsString(
+        jsonEncode({
+          'version': release.version,
+          'zips': downloadedZipPaths,
+          'files': plan.changedFiles.map((f) => f.path).toList(),
+        }),
+      );
+
+      final scriptPath =
+          '${updateDir.path}${Platform.pathSeparator}apply-delta.ps1';
+      await File(scriptPath).writeAsString(
+        _buildApplyDeltaPs1(
+          clientPid: pid,
+          installDir: installDir.path,
+          updateDir: updateDir.path,
+          planJsonPath: changedFilesJsonPath,
+        ),
+      );
+
+      if (needsAdmin) {
+        // 装在 C:\Program Files 等受保护目录时自动弹一次 UAC 提权覆盖差异文件
+        await Process.start(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-WindowStyle',
+            'Hidden',
+            '-Command',
+            'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File","$scriptPath")',
+          ],
+          mode: ProcessStartMode.detached,
+        );
+      } else {
+        // 用户目录 / 便携目录直接免 UAC 秒级覆盖
+        await Process.start(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-WindowStyle',
+            'Hidden',
+            '-File',
+            scriptPath,
+          ],
+          mode: ProcessStartMode.detached,
+        );
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      try {
+        await _windowChannel.invokeMethod<void>('exitApp');
+      } catch (_) {
+        exit(0);
+      }
+    } catch (e) {
+      if (_downloadCancelled) return;
+      _phase = UpdatePhase.error;
+      _statusDetail = '';
+      _errorMessage = '增量更新失败（可点下方尝试完整安装包）：$e';
+      _safeNotify();
+    } finally {
+      client?.close(force: true);
+      if (_activeDownloadClient == client) {
+        _activeDownloadClient = null;
+      }
+    }
+  }
+
+  bool _isDirectoryWritable(Directory dir) {
+    try {
+      final probe = File(
+        '${dir.path}${Platform.pathSeparator}.desklink_write_probe_$pid',
+      );
+      probe.writeAsStringSync('ok');
+      probe.deleteSync();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _buildApplyDeltaPs1({
+    required int clientPid,
+    required String installDir,
+    required String updateDir,
+    required String planJsonPath,
+  }) {
+    final escapedInstall = installDir.replaceAll("'", "''");
+    final escapedUpdate = updateDir.replaceAll("'", "''");
+    final escapedPlan = planJsonPath.replaceAll("'", "''");
+    return '''
+\$ErrorActionPreference = 'Stop'
+\$installDir = '$escapedInstall'
+\$updateDir = '$escapedUpdate'
+\$plan = Get-Content -Path '$escapedPlan' -Encoding UTF8 -Raw | ConvertFrom-Json
+
+# 1. 等待旧版主程序退出并释放文件锁
+for (\$i = 0; \$i -lt 40; \$i++) {
+    if (-not (Get-Process -Id $clientPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
+}
+Stop-Process -Name 'desklink_client','desklink-host','ffmpeg' -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
+
+# 2. 仅解压本次下载的差异模块包
+\$stageDir = Join-Path \$updateDir 'stage'
+if (Test-Path \$stageDir) { Remove-Item -Path \$stageDir -Recurse -Force }
+New-Item -ItemType Directory -Path \$stageDir -Force | Out-Null
+foreach (\$zip in \$plan.zips) {
+    Expand-Archive -Path \$zip -DestinationPath \$stageDir -Force
+}
+
+# 3. 精准覆盖变更文件（跳过未变动的大文件如 ffmpeg.exe / libwebrtc.dll）
+foreach (\$rel in \$plan.files) {
+    \$relWin = \$rel.Replace('/', '\\')
+    \$src = Join-Path \$stageDir \$relWin
+    \$dst = Join-Path \$installDir \$relWin
+    if (Test-Path \$src) {
+        \$parent = Split-Path -Parent \$dst
+        if (!(Test-Path \$parent)) { New-Item -ItemType Directory -Path \$parent -Force | Out-Null }
+        Copy-Item -Path \$src -Destination \$dst -Force
+    }
+}
+
+# 4. 同步更新 Windows「应用与功能」版本号显示（若存在注册表项）
+\$ver = \$plan.version
+foreach (\$regRoot in @(
+    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1',
+    'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E2D7D5B-9A41-4F2A-B73E-6B1C45F1D902}_is1'
+)) {
+    if (Test-Path \$regRoot) {
+        try {
+            Set-ItemProperty -Path \$regRoot -Name 'DisplayVersion' -Value \$ver -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path \$regRoot -Name 'DisplayName' -Value "DeskLink 远程控制 (\$ver)" -ErrorAction SilentlyContinue
+        } catch {}
+    }
+}
+
+# 5. 自动重新拉起新版 DeskLink
+\$clientExe = Join-Path \$installDir 'desklink_client.exe'
+if (Test-Path \$clientExe) {
+    Start-Process -FilePath \$clientExe -WorkingDirectory \$installDir
+}
+
+# 6. 清理临时目录
+Start-Sleep -Seconds 2
+Remove-Item -Path \$updateDir -Recurse -Force -ErrorAction SilentlyContinue
+''';
+  }
+
+  /// 完整安装包兜底：下载 Setup.exe 并静默覆盖升级（无需手动卸载、保留全部配置并自动重启新版）
   Future<void> downloadAndInstallWindowsUpdate() async {
     final release = _latestRelease;
     if (_disposed ||
@@ -344,6 +891,7 @@ class AppUpdateService extends ChangeNotifier {
     _downloadProgress = 0;
     _downloadedBytes = 0;
     _totalBytes = release.setupSizeBytes;
+    _statusDetail = '正在下载完整安装包...';
     _errorMessage = null;
     _safeNotify();
 
@@ -420,16 +968,15 @@ class AppUpdateService extends ChangeNotifier {
 
       _downloadProgress = 1.0;
       _phase = UpdatePhase.installing;
+      _statusDetail = '下载完成，正在启动自动覆盖安装...';
       _safeNotify();
 
-      // 使用 Inno Setup 静默覆盖安装：自动结束旧进程、复用原安装目录与账号配置、装完自动拉起新版 DeskLink
       await Process.start(
         targetFile.path,
         const ['/SILENT', '/NORESTART', '/SP-'],
         mode: ProcessStartMode.detached,
       );
 
-      // 稍微等待安装程序接管，再主动优雅退出当前进程避免托盘残留
       await Future<void>.delayed(const Duration(milliseconds: 500));
       try {
         await _windowChannel.invokeMethod<void>('exitApp');
@@ -439,6 +986,7 @@ class AppUpdateService extends ChangeNotifier {
     } catch (e) {
       if (_downloadCancelled) return;
       _phase = UpdatePhase.error;
+      _statusDetail = '';
       _errorMessage = '下载或启动更新失败：$e';
       _safeNotify();
     } finally {

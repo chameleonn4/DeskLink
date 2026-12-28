@@ -93,3 +93,82 @@ Write-Host ">>> 正在压缩绿色便携包 ($PortableZip)..." -ForegroundColor 
 Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $PortableZip -CompressionLevel Optimal -Force
 $zipMb = [math]::Round((Get-Item $PortableZip).Length / 1MB, 1)
 Write-Host "✅ 绿色便携包已生成：$PortableZip ($zipMb MB)" -ForegroundColor Green
+
+# 5. 生成按文件 SHA-256 校验的增量更新包与 delta-manifest.json（大幅减小日常升级下载体积）
+Write-Host ">>> 正在生成智能增量更新模块包与 delta-manifest.json..." -ForegroundColor Cyan
+$DeltaStageRoot = Join-Path $DistDir "_delta-stage"
+if (Test-Path $DeltaStageRoot) { Remove-Item -Path $DeltaStageRoot -Recurse -Force }
+New-Item -ItemType Directory -Path $DeltaStageRoot -Force | Out-Null
+
+$ModuleDefs = [ordered]@{
+    "app-core"     = @{ label = "客户端核心界面与逻辑"; assetName = "delta-app-core.zip" }
+    "host-bin"     = @{ label = "Windows 被控端引擎"; assetName = "delta-host-bin.zip" }
+    "runtime-libs" = @{ label = "Flutter 与 WebRTC 运行库"; assetName = "delta-runtime-libs.zip" }
+    "ffmpeg-bin"   = @{ label = "FFmpeg 音视频硬件编码组件"; assetName = "delta-ffmpeg.zip" }
+}
+
+function Resolve-DeltaModule([string]$relPath) {
+    $norm = $relPath.Replace('\', '/').ToLowerInvariant()
+    if ($norm -eq "ffmpeg.exe") { return "ffmpeg-bin" }
+    if ($norm -eq "desklink-host.exe") { return "host-bin" }
+    if ($norm -in @("flutter_windows.dll", "libwebrtc.dll", "flutter_webrtc_plugin.dll", "data/icudtl.dat")) {
+        return "runtime-libs"
+    }
+    return "app-core"
+}
+
+$FileEntries = @()
+$stagePrefix = $StageDir.TrimEnd('\') + '\'
+Get-ChildItem -Path $StageDir -Recurse -File | ForEach-Object {
+    $relWin = $_.FullName.Substring($stagePrefix.Length)
+    $relPosix = $relWin.Replace('\', '/')
+    $modId = Resolve-DeltaModule $relPosix
+    $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $modDir = Join-Path $DeltaStageRoot $modId
+    $destPath = Join-Path $modDir $relWin
+    $destParent = Split-Path -Parent $destPath
+    if (!(Test-Path $destParent)) {
+        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+    }
+    Copy-Item -Path $_.FullName -Destination $destPath -Force
+
+    $FileEntries += [ordered]@{
+        path   = $relPosix
+        size   = [int64]$_.Length
+        sha256 = $hash
+        module = $modId
+    }
+}
+
+$ModulesManifest = [ordered]@{}
+foreach ($modId in $ModuleDefs.Keys) {
+    $def = $ModuleDefs[$modId]
+    $modDir = Join-Path $DeltaStageRoot $modId
+    if (!(Test-Path $modDir)) { continue }
+    $zipPath = Join-Path $DistDir $def.assetName
+    if (Test-Path $zipPath) { Remove-Item -Path $zipPath -Force }
+    Compress-Archive -Path (Join-Path $modDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+    $zipInfo = Get-Item $zipPath
+    $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ModulesManifest[$modId] = [ordered]@{
+        label     = $def.label
+        assetName = $def.assetName
+        size      = [int64]$zipInfo.Length
+        sha256    = $zipHash
+    }
+    $mb = [math]::Round($zipInfo.Length / 1MB, 2)
+    Write-Host "   - $($def.assetName): $mb MB ($($def.label))" -ForegroundColor DarkCyan
+}
+
+$ManifestObj = [ordered]@{
+    schemaVersion = 1
+    version       = $CleanVer
+    modules       = $ModulesManifest
+    files         = $FileEntries
+}
+$ManifestPath = Join-Path $DistDir "delta-manifest.json"
+$manifestJson = $ManifestObj | ConvertTo-Json -Depth 6
+[System.IO.File]::WriteAllText($ManifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+Remove-Item -Path $DeltaStageRoot -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host "✅ 增量更新清单已生成：$ManifestPath（共 $($FileEntries.Count) 个文件）" -ForegroundColor Green

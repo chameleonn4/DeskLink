@@ -7,8 +7,8 @@
 Windows 台式机（被控端） · Windows 笔记本 / iPad Air / iPhone（全原生控制端）
 
 <p>
-  <a href="https://github.com/chameleonn4/DeskLink/releases/latest/download/DeskLink-v1.2.4-Windows-x64-Setup.exe">
-    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_%E4%B8%8B%E8%BD%BD_DeskLink_Windows_%E5%AE%89%E8%A3%85%E5%90%91%E5%AF%BC-v1.2.4-C96442?style=for-the-badge" alt="下载 DeskLink Windows 图形安装向导" />
+  <a href="https://github.com/chameleonn4/DeskLink/releases/latest/download/DeskLink-v1.2.5-Windows-x64-Setup.exe">
+    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_%E4%B8%8B%E8%BD%BD_DeskLink_Windows_%E5%AE%89%E8%A3%85%E5%90%91%E5%AF%BC-v1.2.5-C96442?style=for-the-badge" alt="下载 DeskLink Windows 图形安装向导" />
   </a>
   &nbsp;
   <a href="https://github.com/chameleonn4/DeskLink/releases/latest">
@@ -29,13 +29,13 @@ Windows 台式机（被控端） · Windows 笔记本 / iPad Air / iPhone（全�
 无需手动安装 Rust、Flutter、FFmpeg 或配置防火墙，下载安装包一路「下一步」即可自动配齐全部环境：
 
 ### 方式一：下载标准 Windows 图形安装向导（推荐）
-1. 点击上方橙色按钮下载 **`DeskLink-v1.2.4-Windows-x64-Setup.exe`**。
+1. 点击上方橙色按钮下载 **`DeskLink-v1.2.5-Windows-x64-Setup.exe`**。
 2. 双击运行简体中文安装向导：
    - **自由选择安装路径**（默认 `C:\Program Files\DeskLink`，可点「浏览...」装到 `D:\DeskLink` 或任意盘符）
    - **自动检测补齐 Visual C++ 运行库**
    - **自动检测并安装 Tailscale**（跨 Wi-Fi / 5G 零服务器免填 IP 直连）
    - **自动放行 Windows 防火墙**（确保校园网/外网 WebRTC 一次连上）
-   - **支持应用内一键自动更新**：启动自动检测 GitHub 新版本并在右上角推送，点击即可免卸载静默覆盖升级并自动重启。
+   - **支持应用内智能增量自动更新**：启动自动检测 GitHub 新版本并在右上角推送，自动比对本地文件 SHA-256 仅下载变更模块（日常升级仅约 2~6 MB，节省 85%~95% 流量），免卸载覆盖升级并自动重启。
    - **自带一键彻底卸载程序**：安装目录内置 `unins000.exe` 与 `Uninstall DeskLink` 入口（同时注册开始菜单与 Windows「应用与功能」卸载项），卸载时自动停止后台服务、清除防火墙规则与开机自启，并可选彻底清空 `%APPDATA%\DeskLink` 缓存不留残留。
 
 ### 方式二：PowerShell 一行命令自动拉取安装向导
@@ -99,7 +99,7 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File .\scripts\build-client-windows.ps1 -Mode release
 
 # 3. 编译图形安装向导 Setup.exe 与绿色便携包
-powershell -ExecutionPolicy Bypass -File .\scripts\package-release-windows.ps1 -Version v1.2.4
+powershell -ExecutionPolicy Bypass -File .\scripts\package-release-windows.ps1 -Version v1.2.5
 ```
 
 iPad Air / iPhone 原生安装步骤请查阅 [docs/DEPLOYMENT_AND_IOS_BUILD.md](docs/DEPLOYMENT_AND_IOS_BUILD.md)。
