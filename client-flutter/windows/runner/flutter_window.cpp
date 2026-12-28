@@ -12,14 +12,22 @@
 namespace {
 constexpr UINT kTrayIconId = 1001;
 constexpr UINT kWmTrayIcon = WM_APP + 101;
+constexpr UINT kWmCapturedKey = WM_APP + 102;
 constexpr UINT_PTR kMenuIdShow = 2001;
 constexpr UINT_PTR kMenuIdExit = 2002;
+FlutterWindow* g_active_flutter_window = nullptr;
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+    : project_(project) {
+  g_active_flutter_window = this;
+}
 
 FlutterWindow::~FlutterWindow() {
+  SetSystemKeyCapture(false);
+  if (g_active_flutter_window == this) {
+    g_active_flutter_window = nullptr;
+  }
   RemoveTrayIcon();
 }
 
@@ -94,8 +102,28 @@ void FlutterWindow::SetupTrayChannel() {
           result->Error("INVALID_ARGS", "Expected bool for setImeEnabled");
           return;
         }
+        if (call.method_name() == "setFullscreen") {
+          if (const auto* enabled = std::get_if<bool>(call.arguments())) {
+            SetFullscreen(*enabled);
+            result->Success(flutter::EncodableValue(true));
+            return;
+          }
+          result->Error("INVALID_ARGS", "Expected bool for setFullscreen");
+          return;
+        }
+        if (call.method_name() == "setSystemKeyCapture") {
+          if (const auto* enabled = std::get_if<bool>(call.arguments())) {
+            SetSystemKeyCapture(*enabled);
+            result->Success(flutter::EncodableValue(true));
+            return;
+          }
+          result->Error("INVALID_ARGS",
+                        "Expected bool for setSystemKeyCapture");
+          return;
+        }
         if (call.method_name() == "exitApp") {
           force_exit_ = true;
+          SetSystemKeyCapture(false);
           RemoveTrayIcon();
           DestroyWindow(GetHandle());
           result->Success(flutter::EncodableValue(true));
@@ -115,6 +143,84 @@ void FlutterWindow::SetImeEnabled(bool enabled) {
       ::ImmAssociateContextEx(view_hwnd, nullptr, flags);
     }
   }
+}
+
+void FlutterWindow::SetFullscreen(bool enabled) {
+  HWND hwnd = GetHandle();
+  if (!hwnd || is_fullscreen_ == enabled) return;
+
+  if (enabled) {
+    saved_window_style_ = ::GetWindowLongW(hwnd, GWL_STYLE);
+    saved_window_ex_style_ = ::GetWindowLongW(hwnd, GWL_EXSTYLE);
+    saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    ::GetWindowPlacement(hwnd, &saved_placement_);
+
+    HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (::GetMonitorInfoW(monitor, &mi)) {
+      ::SetWindowLongW(
+          hwnd, GWL_STYLE,
+          (saved_window_style_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE);
+      ::SetWindowLongW(
+          hwnd, GWL_EXSTYLE,
+          saved_window_ex_style_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
+                                     WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+      ::SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      is_fullscreen_ = true;
+    }
+  } else {
+    ::SetWindowLongW(hwnd, GWL_STYLE, saved_window_style_);
+    ::SetWindowLongW(hwnd, GWL_EXSTYLE, saved_window_ex_style_);
+    ::SetWindowPlacement(hwnd, &saved_placement_);
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                       SWP_FRAMECHANGED);
+    is_fullscreen_ = false;
+  }
+  if (flutter_controller_) {
+    flutter_controller_->ForceRedraw();
+  }
+}
+
+void FlutterWindow::SetSystemKeyCapture(bool enabled) {
+  system_key_capture_ = enabled;
+  if (enabled) {
+    if (!keyboard_hook_) {
+      keyboard_hook_ = ::SetWindowsHookExW(
+          WH_KEYBOARD_LL, LowLevelKeyboardProc, ::GetModuleHandleW(nullptr), 0);
+    }
+  } else {
+    if (keyboard_hook_) {
+      ::UnhookWindowsHookEx(keyboard_hook_);
+      keyboard_hook_ = nullptr;
+    }
+  }
+}
+
+LRESULT CALLBACK FlutterWindow::LowLevelKeyboardProc(int nCode, WPARAM wParam,
+                                                     LPARAM lParam) {
+  if (nCode == HC_ACTION && g_active_flutter_window &&
+      g_active_flutter_window->system_key_capture_) {
+    const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+    if (kb && (kb->flags & LLKHF_INJECTED) == 0 &&
+        (kb->vkCode == VK_LWIN || kb->vkCode == VK_RWIN)) {
+      HWND self = g_active_flutter_window->GetHandle();
+      HWND fg = ::GetForegroundWindow();
+      if (self && (fg == self || (fg && ::IsChild(self, fg)))) {
+        const bool is_down =
+            (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+        ::PostMessageW(self, kWmCapturedKey, static_cast<WPARAM>(kb->vkCode),
+                       static_cast<LPARAM>(is_down ? 1 : 0));
+        // 拦截本地 Windows Shell 响应，使 Win 键及其组合键仅作用于远端被控电脑
+        return 1;
+      }
+    }
+  }
+  return ::CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
 void FlutterWindow::InitTrayIcon() {
@@ -218,6 +324,10 @@ void FlutterWindow::ShowTrayContextMenu() {
 }
 
 void FlutterWindow::OnDestroy() {
+  SetSystemKeyCapture(false);
+  if (is_fullscreen_) {
+    SetFullscreen(false);
+  }
   RemoveTrayIcon();
   tray_channel_.reset();
   if (flutter_controller_) {
@@ -271,6 +381,21 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       RemoveTrayIcon();
       break;
+    case kWmCapturedKey: {
+      if (tray_channel_) {
+        const std::string code =
+            (wparam == VK_RWIN) ? "MetaRight" : "MetaLeft";
+        const bool is_down = (lparam != 0);
+        flutter::EncodableMap args;
+        args[flutter::EncodableValue("code")] = flutter::EncodableValue(code);
+        args[flutter::EncodableValue("down")] =
+            flutter::EncodableValue(is_down);
+        tray_channel_->InvokeMethod(
+            "onCapturedKey",
+            std::make_unique<flutter::EncodableValue>(args));
+      }
+      return 0;
+    }
     case kWmTrayIcon: {
       UINT event_msg = LOWORD(lparam);
       if (event_msg == WM_LBUTTONUP || event_msg == WM_LBUTTONDBLCLK) {

@@ -31,8 +31,12 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam,
+                                               LPARAM lParam);
   void SetupTrayChannel();
   void SetImeEnabled(bool enabled);
+  void SetFullscreen(bool enabled);
+  void SetSystemKeyCapture(bool enabled);
   void InitTrayIcon();
   void RemoveTrayIcon();
   void RestoreFromTray();
@@ -48,6 +52,12 @@ class FlutterWindow : public Win32Window {
   bool tray_icon_owned_ = false;
   bool minimize_to_tray_ = true;  // 默认最小化至托盘
   bool force_exit_ = false;
+  bool is_fullscreen_ = false;
+  LONG saved_window_style_ = 0;
+  LONG saved_window_ex_style_ = 0;
+  WINDOWPLACEMENT saved_placement_{};
+  bool system_key_capture_ = false;
+  HHOOK keyboard_hook_ = nullptr;
   UINT activate_instance_message_ = 0;
   UINT taskbar_created_message_ = 0;
 };

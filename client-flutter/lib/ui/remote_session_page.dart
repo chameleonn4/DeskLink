@@ -54,6 +54,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   bool _modalOpen = false;
   bool _pointerInVideo = false;
   bool _localImeDisabled = false;
+  bool _systemKeyCaptured = false;
+  bool _isFullscreen = false;
   int _pressedMouseButtons = 0;
   final Set<String> _pressedDomCodes = <String>{};
 
@@ -69,6 +71,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleHardwareKeyEvent);
+    if (!kIsWeb &&
+        Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      _windowChannel.setMethodCallHandler(_handleNativeWindowCall);
+    }
     _touchMode = widget.preferences.defaultTouchMode;
     _viewOnly = widget.initialViewOnly;
     _controller = RemoteSessionController(profile: widget.profile);
@@ -79,21 +86,73 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     });
   }
 
+  Future<dynamic> _handleNativeWindowCall(MethodCall call) async {
+    if (call.method == 'onCapturedKey') {
+      if (!mounted ||
+          _viewOnly ||
+          _modalOpen ||
+          _controller.phase != SessionPhase.connected) {
+        return null;
+      }
+      final args = call.arguments;
+      if (args is Map) {
+        final code = args['code'] as String?;
+        final down = args['down'] as bool? ?? false;
+        if (code != null && code.isNotEmpty) {
+          if (down) {
+            _pressedDomCodes.add(code);
+          } else {
+            _pressedDomCodes.remove(code);
+          }
+          _controller.sendKey(code, down);
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _setFullscreen(bool enabled) async {
+    if (kIsWeb ||
+        !Platform.isWindows ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_isFullscreen == enabled) return;
+    _isFullscreen = enabled;
+    if (mounted) setState(() {});
+    try {
+      await _windowChannel.invokeMethod<bool>('setFullscreen', enabled);
+    } catch (_) {
+      // ignore
+    }
+  }
+
   Future<void> _syncLocalImeState() async {
     if (kIsWeb ||
         !Platform.isWindows ||
         Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
     }
-    final shouldDisable = !_viewOnly &&
+    final shouldCapture = !_viewOnly &&
         !_modalOpen &&
         _controller.phase == SessionPhase.connected;
-    if (shouldDisable == _localImeDisabled) return;
-    _localImeDisabled = shouldDisable;
-    try {
-      await _windowChannel.invokeMethod<bool>('setImeEnabled', !shouldDisable);
-    } catch (_) {
-      // ignore in environments without native runner channel
+    if (shouldCapture != _localImeDisabled) {
+      _localImeDisabled = shouldCapture;
+      try {
+        await _windowChannel.invokeMethod<bool>(
+          'setImeEnabled',
+          !shouldCapture,
+        );
+      } catch (_) {}
+    }
+    if (shouldCapture != _systemKeyCaptured) {
+      _systemKeyCaptured = shouldCapture;
+      try {
+        await _windowChannel.invokeMethod<bool>(
+          'setSystemKeyCapture',
+          shouldCapture,
+        );
+      } catch (_) {}
     }
   }
 
@@ -133,6 +192,10 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
       _initialPhase3Applied = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        // Windows 桌面控制端连上后自动进入真全屏（遮盖本地任务栏，底部移鼠直接呼出被控端任务栏）
+        if (!kIsWeb && Platform.isWindows) {
+          _setFullscreen(true);
+        }
         final size = MediaQuery.sizeOf(context);
         final dpr = MediaQuery.devicePixelRatioOf(context);
         if (widget.preferences.defaultAspectMode != DisplayAspectMode.native) {
@@ -165,12 +228,28 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleHardwareKeyEvent);
     _releaseAllPressedKeys();
-    if (_localImeDisabled &&
-        !kIsWeb &&
+    if (!kIsWeb &&
         Platform.isWindows &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
-      _localImeDisabled = false;
-      _windowChannel.invokeMethod<bool>('setImeEnabled', true).catchError((_) => true);
+      _windowChannel.setMethodCallHandler(null);
+      if (_systemKeyCaptured) {
+        _systemKeyCaptured = false;
+        _windowChannel
+            .invokeMethod<bool>('setSystemKeyCapture', false)
+            .catchError((_) => true);
+      }
+      if (_localImeDisabled) {
+        _localImeDisabled = false;
+        _windowChannel
+            .invokeMethod<bool>('setImeEnabled', true)
+            .catchError((_) => true);
+      }
+      if (_isFullscreen) {
+        _isFullscreen = false;
+        _windowChannel
+            .invokeMethod<bool>('setFullscreen', false)
+            .catchError((_) => true);
+      }
     }
     _controller.removeListener(_onControllerUpdate);
     _controller.dispose();
@@ -207,9 +286,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     if (inRect != _pointerInVideo) {
       setState(() => _pointerInVideo = inRect);
     }
-    if (!inRect) return;
-    final nx = (localPos.dx - rect.left) / rect.width;
-    final ny = (localPos.dy - rect.top) / rect.height;
+    // 即使鼠标贴到屏幕最底边/留黑边边缘，也钳制到 [0, 1] 保证可稳定触发被控端底部任务栏
+    final nx = ((localPos.dx - rect.left) / rect.width).clamp(0.0, 1.0);
+    final ny = ((localPos.dy - rect.top) / rect.height).clamp(0.0, 1.0);
     _controller.sendMouseAbs(nx, ny);
   }
 
@@ -1168,6 +1247,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
               tooltip: '画质、屏幕与剪贴板',
               onPressed: _openSessionSettingsSheet,
             ),
+            if (!kIsWeb && Platform.isWindows)
+              _ToolbarIconButton(
+                icon: _isFullscreen
+                    ? CupertinoIcons.fullscreen_exit
+                    : CupertinoIcons.fullscreen,
+                label: _isFullscreen ? '退出全屏' : '进入全屏',
+                tooltip: _isFullscreen ? '退出全屏回到窗口模式' : '真全屏模式（隐藏本地任务栏）',
+                active: _isFullscreen,
+                onPressed: () => _setFullscreen(!_isFullscreen),
+              ),
             _ToolbarIconButton(
               icon: CupertinoIcons.chevron_up,
               label: '收起顶栏',
