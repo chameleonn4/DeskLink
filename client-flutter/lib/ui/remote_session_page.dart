@@ -75,6 +75,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         Platform.isWindows &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
       _windowChannel.setMethodCallHandler(_handleNativeWindowCall);
+      _windowChannel
+          .invokeMethod<bool>('setRemoteSessionActive', true)
+          .catchError((_) => true);
     }
     _touchMode = widget.preferences.defaultTouchMode;
     _viewOnly = widget.initialViewOnly;
@@ -87,6 +90,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   }
 
   Future<dynamic> _handleNativeWindowCall(MethodCall call) async {
+    if (call.method == 'onFullscreenChanged') {
+      final enabled = call.arguments as bool? ?? false;
+      if (mounted && _isFullscreen != enabled) {
+        setState(() => _isFullscreen = enabled);
+      }
+      return null;
+    }
     if (call.method == 'onCapturedKey') {
       if (!mounted ||
           _viewOnly ||
@@ -232,6 +242,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         Platform.isWindows &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
       _windowChannel.setMethodCallHandler(null);
+      _windowChannel
+          .invokeMethod<bool>('setRemoteSessionActive', false)
+          .catchError((_) => true);
       if (_systemKeyCaptured) {
         _systemKeyCaptured = false;
         _windowChannel

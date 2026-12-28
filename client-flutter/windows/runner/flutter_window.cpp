@@ -111,6 +111,16 @@ void FlutterWindow::SetupTrayChannel() {
           result->Error("INVALID_ARGS", "Expected bool for setFullscreen");
           return;
         }
+        if (call.method_name() == "setRemoteSessionActive") {
+          if (const auto* active = std::get_if<bool>(call.arguments())) {
+            remote_session_active_ = *active;
+            result->Success(flutter::EncodableValue(true));
+            return;
+          }
+          result->Error("INVALID_ARGS",
+                        "Expected bool for setRemoteSessionActive");
+          return;
+        }
         if (call.method_name() == "setSystemKeyCapture") {
           if (const auto* enabled = std::get_if<bool>(call.arguments())) {
             SetSystemKeyCapture(*enabled);
@@ -341,6 +351,18 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 远控会话中点击窗口右上角最大化按钮（或双击标题栏）时，自动进入真全屏压住本地任务栏
+  if (message == WM_SYSCOMMAND && remote_session_active_ && !is_fullscreen_ &&
+      (wparam & 0xFFF0) == SC_MAXIMIZE) {
+    SetFullscreen(true);
+    if (tray_channel_) {
+      tray_channel_->InvokeMethod(
+          "onFullscreenChanged",
+          std::make_unique<flutter::EncodableValue>(true));
+    }
+    return 0;
+  }
+
   if (flutter_controller_) {
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,

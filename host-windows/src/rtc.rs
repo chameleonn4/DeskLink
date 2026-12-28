@@ -600,18 +600,26 @@ impl RtcSession {
                         block_local_input,
                     } => {
                         let parsed = PrivacyPreset::from_str_lossy(&preset);
-                        self.privacy.apply(enabled, parsed, block_local_input);
+                        let privacy = Arc::clone(&self.privacy);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            privacy.apply(enabled, parsed, block_local_input);
+                        })
+                        .await;
                         self.push_phase3_state().await;
                     }
                     ControlCommand::PrivacyWallpaperUpload { data, .. } => {
-                        match base64::engine::general_purpose::STANDARD.decode(data) {
-                            Ok(bytes) => {
-                                if let Err(e) = self.privacy.save_custom_wallpaper(&bytes) {
-                                    warn!("保存自定义隐私屏保失败: {e}");
+                        let privacy = Arc::clone(&self.privacy);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            match base64::engine::general_purpose::STANDARD.decode(data) {
+                                Ok(bytes) => {
+                                    if let Err(e) = privacy.save_custom_wallpaper(&bytes) {
+                                        warn!("保存自定义隐私屏保失败: {e}");
+                                    }
                                 }
+                                Err(e) => warn!("隐私屏保图片 Base64 解码失败: {e}"),
                             }
-                            Err(e) => warn!("隐私屏保图片 Base64 解码失败: {e}"),
-                        }
+                        })
+                        .await;
                         self.push_phase3_state().await;
                     }
                     ControlCommand::AutostartConfig { mode } => {

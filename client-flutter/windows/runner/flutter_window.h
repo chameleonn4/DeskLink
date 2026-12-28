@@ -53,6 +53,7 @@ class FlutterWindow : public Win32Window {
   bool minimize_to_tray_ = true;  // 默认最小化至托盘
   bool force_exit_ = false;
   bool is_fullscreen_ = false;
+  bool remote_session_active_ = false;
   LONG saved_window_style_ = 0;
   LONG saved_window_ex_style_ = 0;
   WINDOWPLACEMENT saved_placement_{};
